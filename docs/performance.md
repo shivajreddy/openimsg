@@ -4,12 +4,12 @@ Measured with openimsg 0.1.0. As in Task Manager, 1 MB is 1,048,576 bytes.
 
 | | BlueBubbles | openimsg relay | Direct preview |
 | --- | ---: | ---: | ---: |
-| Memory in use | 18.9 MB | 19.0 MB | 22.7 MB |
-| Private memory | 10.9 MB | 11.0 MB | 11.4 MB |
-| Launch to ready | 295 ms | 262 ms | 148 ms |
-| Connect to a readable chat | 74 ms | 74 ms | 142 ms |
+| Memory in use | 19.0 MB | 19.0 MB | 22.7 MB |
+| Private memory | 10.9 MB | 10.9 MB | 11.4 MB |
+| Launch to ready | 288 ms | 300 ms | 160 ms |
+| Connect to a readable chat | 78 ms | 80 ms | 70 ms |
 
-`openimsg.exe` is 1.0 MB. The Direct helper is 2.5 MB and only runs while Direct is connected. The whole download is 1.7 MB.
+`openimsg.exe` is 1.1 MB. The Direct helper is 2.5 MB and only runs while Direct is connected. The whole download is 1.7 MB.
 
 ## What the numbers mean
 

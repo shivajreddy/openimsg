@@ -8,7 +8,7 @@ param([ValidateSet('build', 'dev', 'setup', 'check', 'lint', 'test', 'direct', '
 $ErrorActionPreference = 'Stop'
 $dist = "$PSScriptRoot\dist"
 $obj = "$dist\obj"
-$old = $env:PATH, $env:BLOOD_CC, $env:LIB, $env:LINK, $env:PROTOC
+$old = $env:PATH, $env:BLOOD_CC, $env:LIB, $env:LINK, $env:PROTOC, $env:BLOOD_CPU
 Push-Location $PSScriptRoot
 try {
     if ($Task -eq 'setup') {
@@ -51,6 +51,7 @@ try {
 
     $env:PATH = "$PSScriptRoot\.tools\blood\bin;$PSScriptRoot\.tools\llvm;$env:PATH"
     if (Test-Path .tools\llvm\clang.exe) { $env:BLOOD_CC = "$PSScriptRoot\.tools\llvm\clang.exe" }
+    $env:BLOOD_CPU = 'x86-64' # Blood's default needs AVX2, which many budget PCs lack.
     if (!$env:LIB) {
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
         $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -83,6 +84,6 @@ try {
     }
     if ($LASTEXITCODE) { throw "Blood $Task failed" }
 } finally {
-    $env:PATH, $env:BLOOD_CC, $env:LIB, $env:LINK, $env:PROTOC = $old
+    $env:PATH, $env:BLOOD_CC, $env:LIB, $env:LINK, $env:PROTOC, $env:BLOOD_CPU = $old
     Pop-Location
 }
