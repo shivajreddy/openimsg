@@ -1,0 +1,24 @@
+Package {
+    name: "openimsg"
+    version: "0.1.0"
+    entry: "openimsg.main"
+    toolchain: "0.0.23"
+    ffi: Ffi {
+        symbols: [
+            "WinHttp*", "CoCreateGuid", "openimsg_proc", "SetWindowSubclass", "DefSubclassProc",
+            "GetModuleHandleW", "LoadImageW", "DrawIconEx",
+            "CreateWindowExW", "ShowWindow", "MoveWindow", "EnableWindow", "DestroyWindow",
+            "SetWindowTextW", "GetWindowText*", "GetClientRect", "SetThreadDpiAwarenessContext", "IntersectClipRect",
+            "SetFocus", "GetFocus", "GetNextDlgTabItem", "GetKeyState", "SetTimer",
+            "GetMessageW", "TranslateMessage", "DispatchMessageW", "SendMessageW", "PostMessageW",
+            "PostQuitMessage", "InvalidateRect", "BeginPaint", "EndPaint", "DrawTextW", "FillRect",
+            "CreateCompatible*", "SelectObject", "GetStockObject", "SetDCBrushColor", "SetBkMode",
+            "SetTextColor", "RoundRect", "CreateFontW", "DeleteObject", "DeleteDC", "BitBlt",
+            "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTime", "GetLocalTime", "MessageBoxW"
+        ]
+        windows: Link {
+            libs: ["winhttp", "ole32", "user32", "gdi32", "comctl32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

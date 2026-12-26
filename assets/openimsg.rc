@@ -1,0 +1,26 @@
+LANGUAGE 9, 1
+1 ICON "openimsg.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "openimsg"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "openimsg"
+            VALUE "OriginalFilename", "openimsg.exe"
+            VALUE "ProductName", "openimsg"
+            VALUE "ProductVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

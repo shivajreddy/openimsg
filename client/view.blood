@@ -1,0 +1,330 @@
+namespace openimsg
+
+priv const SIDE: i32 = 296
+priv const ROW: i32 = 68
+priv const WHITE: u32 = 0xffffff
+priv const INK: u32 = 0x182337
+priv const MUTED: u32 = 0x657189
+priv const LINE: u32 = 0xe2e7ef
+priv const BLUE: u32 = 0x1766e8
+priv const TINT: u32 = 0xeaf2ff
+priv const WARN: u32 = 0xb43529
+
+@derive(Copy, Eq)
+priv enum Mode { Blue, Relay, Direct }
+
+priv struct Controls {
+    hwnd: u64, url: u64, key: u64, blue: u64, relay: u64, direct: u64, connect: u64, demo: u64,
+    search: u64, list: u64, draft: u64, send: u64, refresh: u64, back: u64, plain: u64,
+    normal: u64, bold: u64, small: u64, heading: u64, icon: u64
+}
+
+priv struct App {
+    ui: Controls
+    connected: bool = false
+    mode: Mode = .Blue
+    preview: bool = false
+    writable: bool = false
+    demo: bool = false
+    status: str = ""
+    problem: str = ""
+    pending: u64 = 0
+    sending: bool = false
+    loading: bool = false
+    picker: bool = false
+    compact: bool = false
+    text_view: bool = false
+    sync_failed: bool = false
+    revision: str = ""
+    ticks: u64 = 0
+    chats: Vec<Chat> = []
+    shown: Vec<u64> = []
+    guid: str = ""
+    name: str = ""
+    messages: Vec<Message> = []
+    drafts: Map<str, str> = Map.new()
+    scroll: i32 = 0
+    max_scroll: i32 = 0
+}
+
+priv fn font(size: i32, weight: i32) -> u64 needs { Win } {
+    Win.font(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+}
+
+priv fn child(hwnd: u64, class_name: str, id: u64, label: str, style: u32, face: u64) -> u64 needs { Win } {
+    let h = Win.create(0, wide(class_name), wide(label), 0x40010000 | style, 0, 0, 1, 1, hwnd, id, 0, 0)
+    let _ = Win.send(h, 48, face, 0)
+    if class_name == "EDIT" {
+        let _ = Win.send(h, 0xc5, 4096, 0)
+        let _ = Win.send_text(h, 0x1501, 1, wide(label))
+        let _ = Win.set(h, wide(""))
+    }
+    h
+}
+
+priv fn controls(hwnd: u64) -> Controls needs { Win } {
+    let normal = font(16, 400)
+    let bold = font(15, 600)
+    let module = Win.module(0)
+    let icon = Win.image(module, 1, 1, 48, 48, 0x8000)
+    let _ = Win.send(hwnd, 0x80, 1, icon)
+    let _ = Win.send(hwnd, 0x80, 0, Win.image(module, 1, 1, 16, 16, 0x8000))
+    let ui = Controls {
+        hwnd, normal, bold, icon, small: font(13, 400), heading: font(25, 650),
+        blue: child(hwnd, "BUTTON", 1, "BlueBubbles", 11, bold),
+        relay: child(hwnd, "BUTTON", 2, "openimsg relay", 11, bold),
+        direct: child(hwnd, "BUTTON", 14, "Direct", 11, bold),
+        url: child(hwnd, "EDIT", 3, "https://mac.example.com", 128, normal),
+        key: child(hwnd, "EDIT", 4, "Server password or token", 160, normal),
+        connect: child(hwnd, "BUTTON", 5, "Connect", 11, bold),
+        demo: child(hwnd, "BUTTON", 6, "Try offline demo", 11, bold),
+        search: child(hwnd, "EDIT", 7, "Search conversations", 128, normal),
+        list: child(hwnd, "LISTBOX", 8, "", 0x00200151, normal),
+        draft: child(hwnd, "EDIT", 9, "Message", 128, normal),
+        send: child(hwnd, "BUTTON", 10, "Send", 11, bold),
+        refresh: child(hwnd, "BUTTON", 11, "Refresh", 11, bold),
+        back: child(hwnd, "BUTTON", 12, "Disconnect", 11, bold),
+        plain: child(hwnd, "EDIT", 13, "", 0x00200844, normal)
+    }
+    let _ = Win.send(ui.list, 0x1a0, 0, ROW.to_u64())
+    ui
+}
+
+priv fn place(h: u64, x: i32, y: i32, w: i32, height: i32) needs { Win } {
+    let _ = Win.position(h, x, y, std.num.max(w, 1), height, 1)
+}
+
+priv fn layout(mut a: App) needs { Win } {
+    let ui = a.ui.clone()
+    let r = Rect {}
+    let _ = Win.bounds(ui.hwnd, mut r)
+    let w = r.right
+    let h = r.bottom
+    if w == 0 || h == 0 { return }
+    let width = std.num.min(400, w - 40)
+    let left = (w - width) / 2
+    let top = (h - 420) / 2
+    a.compact = w < 700
+    let show_list = !a.compact || a.picker || a.guid.is_empty()
+    let side = if a.compact { w } else { SIDE }
+    let start = if a.compact { 0 } else { SIDE }
+    for control in [ui.url, ui.blue, ui.relay, ui.direct, ui.connect, ui.demo] {
+        let _ = Win.show(control, if a.connected { 0 } else { 5 })
+    }
+    let _ = Win.show(ui.key, if a.connected || a.mode == .Direct { 0 } else { 5 })
+    for control in [ui.search, ui.list, ui.back] {
+        let _ = Win.show(control, if a.connected && show_list { 5 } else { 0 })
+    }
+    for control in [ui.draft, ui.send, ui.refresh] {
+        let _ = Win.show(control, if a.connected && (!a.compact || !show_list) { 5 } else { 0 })
+    }
+    let _ = Win.show(ui.plain, if a.connected && a.text_view && (!a.compact || !show_list) { 5 } else { 0 })
+    if !a.connected {
+        let third = width / 3
+        place(ui.blue, left, top + 98, third + 1, 38)
+        place(ui.relay, left + third + 7, top + 98, third + 19, 38)
+        place(ui.direct, left + third * 2 + 32, top + 98, width - third * 2 - 32, 38)
+        place(ui.url, left + 13, top + 181, width - 26, 23)
+        place(ui.key, left + 13, top + 261, width - 26, 23)
+        place(ui.connect, left, top + 319, width, 44)
+        place(ui.demo, w / 2 - 100, top + 374, 200, 36)
+    } else {
+        let _ = Win.set(ui.refresh, wide(if a.compact { "Chats" } else { "Refresh" }))
+        let _ = Win.enable(ui.refresh, if a.compact || can_sync(a) { 1 } else { 0 })
+        place(ui.search, 84, 70, side - 116, 22)
+        place(ui.list, 0, 115, side - 1, h - 173)
+        place(ui.draft, start + 36, h - 54, w - start - 164, 23)
+        place(ui.plain, start + 24, 94, w - start - 48, h - 198)
+        place(ui.send, w - 100, h - 65, 78, 43)
+        place(ui.refresh, w - 106, 21, 84, 34)
+        place(ui.back, side - 124, h - 46, 110, 34)
+    }
+    let _ = Win.invalidate(ui.hwnd, 0, 0)
+}
+
+priv fn bgr(rgb: u32) -> u32 {
+    ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255)
+}
+
+priv fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+priv fn box(dc: u64, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) needs { Win } {
+    let brush = Win.stock(18)
+    let _ = Win.brush(dc, bgr(color))
+    if radius == 0 {
+        let _ = Win.fill(dc, rect(x, y, w, h), brush)
+    } else {
+        let _ = Win.select(dc, Win.stock(8))
+        let _ = Win.select(dc, brush)
+        let _ = Win.round(dc, x, y, x + w + 1, y + h + 1, radius * 2, radius * 2)
+    }
+}
+
+priv fn label(dc: u64, face: u64, s: str, bounds: Rect, color: u32, align: u32 = 0) needs { Win } {
+    let r = bounds
+    let _ = Win.select(dc, face)
+    let _ = Win.color(dc, bgr(color))
+    let _ = Win.draw(dc, wide(s), -1, mut r, 0x8824 | align)
+}
+
+priv fn field(dc: u64, x: i32, y: i32, w: i32, focus: bool) needs { Win } {
+    box(dc, x, y, w, 44, 12, if focus { BLUE } else { 0xd6dce7 })
+    box(dc, x + 1, y + 1, w - 2, 42, 11, WHITE)
+}
+
+priv fn welcome(a: App, dc: u64, w: i32, h: i32) needs { Win } {
+    let ui = a.ui.clone()
+    let width = std.num.min(400, w - 40)
+    let x = (w - width) / 2
+    let y = (h - 420) / 2
+    let _ = Win.icon(dc, w / 2 - 86, y - 4, ui.icon, 48, 48, 0, 0, 3)
+    label(dc, ui.heading, "openimsg", rect(w / 2 - 29, y - 2, 136, 40), INK)
+    let direct = a.mode == .Direct
+    label(dc, ui.normal, if direct { "ehmo/imsg on this PC · Experimental" } else { "Connect to Messages on your Mac" }, rect(x, y + 48, width, 28), MUTED, 1)
+    label(dc, ui.bold, if direct { "Local imsg profile folder" } else { "Server URL" }, rect(x, y + 145, width, 24), INK)
+    field(dc, x, y + 170, width, Win.current() == ui.url)
+    if direct {
+        label(dc, ui.bold, "No Mac relay", rect(x, y + 225, width, 24), INK)
+        label(dc, ui.small, "Live mode needs an authorized imsg profile.", rect(x, y + 250, width, 22), MUTED)
+        label(dc, ui.small, "Leave the folder blank to preview sample chats.", rect(x, y + 272, width, 22), MUTED)
+    } else {
+        label(dc, ui.bold, if a.mode == .Relay { "Relay token" } else { "BlueBubbles password" }, rect(x, y + 225, width, 24), INK)
+        field(dc, x, y + 250, width, Win.current() == ui.key)
+    }
+    let hint = if !a.problem.is_empty() { a.problem.clone() } else if !a.status.is_empty() { a.status.clone() }
+        else if direct { "Preview is read-only. Live mode updates your profile." }
+        else { "Credentials stay in memory until you disconnect." }
+    label(dc, ui.small, hint, rect(0, y + 418, w, 24), if a.problem.is_empty() { MUTED } else { WARN }, 1)
+}
+
+priv fn avatar(dc: u64, ui: Controls, name: str, x: i32, y: i32) needs { Win } {
+    let colors: [u32; 6] = [0x3269cb, 0x128477, 0x8658c9, 0xc2556a, 0x55729c, 0xb46629]
+    let first = if name.starts_with("+") { "#" } else if name.is_empty() { "?" } else {
+        let c = std.text.decode_char(name, 0)
+        std.text.upper(name[0..c.len])
+    }
+    box(dc, x, y, 40, 40, 20, colors[name.len() % 6])
+    label(dc, ui.bold, first, rect(x, y, 40, 40), WHITE, 1)
+}
+
+priv fn draw_item(a: App, item: Item) needs { Win } {
+    let ui = a.ui.clone()
+    let dc = item.dc
+    let _ = Win.mode(dc, 1)
+    let w = item.rect.right
+    let y = item.rect.top
+    let h = item.rect.bottom - y
+    let pressed = (item.state & 1) != 0
+    let focused = (item.state & 16) != 0
+    box(dc, 0, y, w, h, 0, WHITE)
+    if item.hwnd == ui.list {
+        if item.index.to_u64() >= a.shown.len() { return }
+        let chat = a.chats[a.shown[item.index.to_u64()]]
+        let name = title(chat)
+        if pressed { box(dc, 9, y + 2, w - 18, h - 4, 12, TINT) }
+        if focused { box(dc, 9, y + 18, 3, 32, 2, BLUE) }
+        avatar(dc, ui, name, 20, y + 14)
+        label(dc, ui.bold, name, rect(72, y + 11, w - 108, 23), INK)
+        if chat.unread_count > 0 { box(dc, w - 29, y + 19, 8, 8, 4, BLUE) }
+        let preview = if chat.last_message is .Some(m) { body(m) } else { chat.chat_identifier.clone() }
+        label(dc, ui.small, preview, rect(72, y + 34, w - 96, 22), MUTED)
+    } else {
+        let active = item.hwnd == ui.connect || item.hwnd == ui.send
+        let chosen = item.hwnd == (match a.mode { .Blue => ui.blue, .Relay => ui.relay, .Direct => ui.direct })
+        let color = if (item.state & 4) != 0 { 0xa6b2c6 } else if pressed { 0x134fb0 } else if active { BLUE } else if chosen { TINT } else { 0xf3f5f9 }
+        if focused { box(dc, 0, 0, w, h, 11, INK) }
+        let pad: i32 = if focused { 2 } else { 0 }
+        box(dc, pad, pad, w - pad * 2, h - pad * 2, 10, color)
+        label(dc, ui.bold, text_of(item.hwnd), item.rect, if active || pressed { WHITE } else if chosen { BLUE } else { INK }, 1)
+    }
+}
+
+priv fn transcript(mut a: App, dc: u64, w: i32, h: i32, start: i32) needs { Win } {
+    let ui = a.ui.clone()
+    let _ = Win.clip(dc, start + 1, 78, w, h - 96)
+    let available = w - start - 48
+    if a.messages.is_empty() {
+        let prompt = if a.loading { "Loading messages…" } else if a.chats.is_empty() { "No conversations yet" }
+            else if a.guid.is_empty() { "Select a conversation" } else { "No recent messages" }
+        label(dc, ui.normal, prompt, rect(start, h / 2 - 24, w - start, 32), MUTED, 1)
+        return
+    }
+    let y = h - 112 + a.scroll
+    for m in a.messages {
+        let content = wide(body(m))
+        let measure = rect(0, 0, available * 3 / 4 - 32, 0)
+        let _ = Win.select(dc, ui.normal)
+        let _ = Win.draw(dc, content, -1, mut measure, 0xc10)
+        let bw = std.num.min(available, std.num.max(52, measure.right + 30))
+        let bh = measure.bottom + 19
+        let x = if m.is_from_me { w - 24 - bw } else { start + 24 }
+        y -= bh + 22
+        if y < h - 96 && y + bh + 22 > 78 {
+            box(dc, x, y, bw, bh, 17, if m.is_from_me { BLUE } else { 0xeff2f7 })
+            let _ = Win.color(dc, bgr(if m.is_from_me { WHITE } else { INK }))
+            let r = rect(x + 15, y + 9, bw - 30, bh - 16)
+            let _ = Win.draw(dc, content, -1, mut r, 0x810)
+            let note = clock(m.date_created)
+            if !m.is_from_me && m.handle is .Some(sender) && sender.address != a.name {
+                note = "${sender.address}   $note"
+            }
+            label(dc, ui.small, note, rect(start + 28, y + bh + 1, available - 8, 20), MUTED, if m.is_from_me { 2 } else { 0 })
+        }
+        y -= 10
+    }
+    a.max_scroll = std.num.max(0, a.scroll + 82 - y)
+    if a.scroll > a.max_scroll {
+        a.scroll = a.max_scroll
+        let _ = Win.invalidate(ui.hwnd, 0, 0)
+    }
+}
+
+priv fn paint(mut a: App) needs { Win } {
+    let ui = a.ui.clone()
+    let p = Paint {}
+    let target = Win.begin(ui.hwnd, mut p)
+    defer { let _ = Win.end(ui.hwnd, p) }
+    let r = Rect {}
+    let _ = Win.bounds(ui.hwnd, mut r)
+    let w = r.right
+    let h = r.bottom
+    if w <= 0 || h <= 0 { return }
+    let dc = Win.memory(target)
+    let bitmap = Win.bitmap(target, w, h)
+    let old = Win.select(dc, bitmap)
+    defer {
+        let _ = Win.blit(target, 0, 0, w, h, dc, 0, 0, 0xcc0020)
+        let _ = Win.select(dc, old)
+        let _ = Win.free(bitmap)
+        let _ = Win.free_dc(dc)
+    }
+    let _ = Win.mode(dc, 1)
+    box(dc, 0, 0, w, h, 0, WHITE)
+    if !a.connected { welcome(a, dc, w, h); return }
+    if !a.compact || a.picker || a.guid.is_empty() {
+        let side = if a.compact { w } else { SIDE }
+        box(dc, side - 1, 0, 1, h, 0, LINE)
+        label(dc, ui.heading, "Messages", rect(20, 12, 260, 36), INK)
+        field(dc, 18, 59, side - 36, Win.current() == ui.search)
+        label(dc, ui.small, "Search", rect(32, 60, 51, 42), MUTED)
+        let state = if a.demo { "Offline demo" } else if a.preview { "imsg preview" } else if a.mode == .Direct { "Direct · imsg" }
+            else if a.mode == .Relay { "openimsg relay" } else { "BlueBubbles" }
+        box(dc, 20, h - 33, 9, 9, 5, if !a.problem.is_empty() { WARN } else if a.demo || a.preview { MUTED } else { 0x15946e })
+        label(dc, ui.small, state, rect(36, h - 45, 132, 32), MUTED)
+        if a.compact { return }
+    }
+    let start = if a.compact { 0 } else { SIDE }
+    box(dc, start, 76, w - start, 1, 0, LINE)
+    if !a.guid.is_empty() { avatar(dc, ui, a.name, start + 24, 18) }
+    label(dc, ui.bold, a.name, rect(start + 76, 14, w - start - 198, 25), INK)
+    let subtitle = if a.demo { "Local only" } else { a.guid.replace(";-;", "  ·  ").replace(";+;", "  ·  Group  ") }
+    label(dc, ui.small, subtitle, rect(start + 76, 38, w - start - 198, 22), MUTED)
+    let footer = if !a.problem.is_empty() { a.problem.clone() } else if a.preview { "Read-only preview · Offline" }
+        else if a.mode == .Direct && !a.writable && !a.guid.is_empty() { "Read-only · Replies require a direct address" }
+        else { a.status.clone() }
+    label(dc, ui.small, footer, rect(start + 26, h - 95, w - start - 42, 24), if a.problem.is_empty() { MUTED } else { WARN })
+    field(dc, start + 22, h - 65, w - start - 134, Win.current() == ui.draft)
+    if !a.text_view { transcript(mut a, dc, w, h, start) }
+}

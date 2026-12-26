@@ -1,0 +1,227 @@
+namespace openimsg
+
+priv struct Profile {
+    folder: str
+    preview: bool
+}
+
+@derive(std.Json)
+priv struct DirectCall {
+    op: str
+    profile: str = ""
+    chat: str = ""
+    text: str = ""
+}
+
+@derive(std.Json)
+priv struct DirectChat {
+    id: str
+    display_name: Option<str> = .None
+    participants: Vec<str>
+    one_to_one: bool
+    unread_count: u64
+}
+
+@derive(std.Json)
+priv struct DirectMessage {
+    guid: str
+    sender: str
+    text: Option<str>
+    timestamp_ns: Option<u64>
+    is_from_me: bool
+    unsent: bool
+    verified: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct DirectResult {
+    error: str = ""
+    chats: Option<Vec<DirectChat>> = .None
+    messages: Option<Vec<DirectMessage>> = .None
+    changed: Option<bool> = .None
+}
+
+// Only an explicit local directory can be a live profile. Never search HOME or PATH.
+priv fn local_folder(s: str) -> bool {
+    let bytes: [u8] = s
+    bytes.len > 3 && std.text.is_ascii_alpha(bytes[0]) && bytes[1] == 58
+        && (bytes[2] == 92 || bytes[2] == 47) && !s[2..s.len()].contains(":")
+}
+
+// A group ID or a list of participants must never become a one-to-one destination.
+priv fn direct_peer(id: str) -> bool {
+    let bytes: [u8] = id
+    if id.starts_with("tel:+") {
+        if bytes.len < 8 || bytes.len > 20 { return false }
+        for b in bytes[5..bytes.len] { if !std.text.is_ascii_digit(b) { return false } }
+        return true
+    }
+    if !id.starts_with("mailto:") || bytes.len > 261 { return false }
+    let at: u64 = 0
+    for i in 7..bytes.len {
+        let b = bytes[i]
+        if b == 64 {
+            if at != 0 { return false }
+            at = i
+        } else if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b)
+            && b != 46 && b != 45 && b != 43 && b != 95 { return false }
+    }
+    at > 7 && at + 1 < bytes.len
+}
+
+priv fn direct_error(code: str) -> str {
+    match code {
+        "profile" => "Choose an imsg v0.1.1 folder containing store.json.",
+        "large" => "The imsg store exceeds 32 MiB.",
+        "locked" => "Profile in use or not writable.",
+        "account" => "Live mode needs an authorized imsg profile.",
+        "connect" => "Check imsg registration and your connection.",
+        "save" => "Could not save the imsg profile. Check disk access.",
+        "readonly" => "This thread is read-only.",
+        "rejected" => "imsg reported an error. Check delivery and registration.",
+        _ => "imsg disconnected. Disconnect and reconnect.",
+    }
+}
+
+priv fn direct_result(job: Request, data: DirectResult, mut version: u64) -> Response fails { Failure } {
+    if !data.error.is_empty() { fail Failure { reason: direct_error(data.error) } }
+    let reply = Response { action: job.action, guid: job.guid.clone() }
+    match job.action {
+        .Connect | .Chats => {
+            let .Some(rows) = data.chats else { fail Failure { reason: "Missing imsg conversations." } }
+            for c in rows {
+                if c.id.is_empty() || c.id.contains("\0") { continue }
+                let members: Vec<Handle> = []
+                for p in c.participants { members.push(Handle { address: p.clone() }) }
+                let writable = c.one_to_one && direct_peer(c.id)
+                reply.chats.push(Chat {
+                    guid: c.id.clone(), chat_identifier: c.id.clone(), display_name: c.display_name.clone(),
+                    participants: members, unread_count: c.unread_count, writable
+                })
+            }
+        },
+        .History => {
+            let .Some(rows) = data.messages else { fail Failure { reason: "Missing imsg history." } }
+            for m in rows {
+                let text: Option<str> = if m.unsent { .Some("[Unsent]") }
+                    else if m.verified == .Some(false) { .Some("[Unverified message]") }
+                    else { m.text.clone() }
+                // ehmo stores CloudKit timestamps as nanoseconds since 2001-01-01.
+                let date_created: Option<i64> = if m.timestamp_ns is .Some(ns) {
+                    .Some((ns / 1000000).to_i64() + 978307200000)
+                } else { .None }
+                reply.messages.push(Message {
+                    guid: m.guid.clone(), text, is_from_me: m.is_from_me, date_created,
+                    handle: .Some(Handle { address: m.sender.clone() })
+                })
+            }
+        },
+        .Check => {
+            let .Some(changed) = data.changed else { fail Failure { reason: "Missing imsg update." } }
+            if changed { version += 1 }
+            reply.change = "$version"
+        },
+        .Send => {
+            if data.changed != .Some(true) { fail Failure { reason: "Send unconfirmed." } }
+        },
+        .Disconnect => {},
+    }
+    reply
+}
+
+priv fn direct_call(job: Request, profile: Profile) -> DirectCall fails { Failure } {
+    match job.action {
+        .Connect => DirectCall { op: if profile.preview { "preview" } else { "connect" }, profile: profile.folder.clone() },
+        .Chats => DirectCall { op: "chats" },
+        .History => DirectCall { op: "history", chat: job.guid.clone() },
+        .Check => DirectCall { op: "poll" },
+        .Send => {
+            if profile.preview || !direct_peer(job.guid) || job.text.trim().is_empty() || job.text.len() > 16384 {
+                fail Failure { reason: "Cannot send to this conversation." }
+            }
+            DirectCall { op: "send", chat: job.guid.clone(), text: job.text.clone() }
+        },
+        .Disconnect => fail Failure { reason: "Disconnected." },
+    }
+}
+
+// Exactly one request in flight. A broken or timed-out pipe ends the session.
+priv fn exchange(mut child: std.sys.IoChild, call: DirectCall) -> DirectResult fails { Failure, std.sys.IoError } {
+    let wire = std.json.encode(call)
+    wire.push("\n")
+    child.write_all(wire)?
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_within(mut buf, 30000000000)?
+        if n == 0 { fail Failure { reason: "imsg stopped. Disconnect and reconnect." } }
+        if buf.len() > 4194304 { fail Failure { reason: "imsg reply exceeds 4 MiB." } }
+        if buf.view_of()[buf.len() - 1] == 10 { break }
+    }
+    let line = std.bytes.Bytes.into_str(move buf) catch { _ => fail Failure { reason: "Invalid imsg encoding." } }
+    std.json.decode<DirectResult>(line) catch { _ => fail Failure { reason: "Invalid imsg response." } }
+}
+
+priv fn direct_session(hwnd: u64, jobs: std.sync.Channel<Request>, replies: std.sync.Channel<Response>, move profile: Profile)
+    needs { Win, std.sys.Process } fails { std.sys.IoError, NotFound } {
+    let home = std.path.parent_in(.Windows, std.sys.Process.self_path()?)?
+    let dir = std.path.join_in(.Windows, home, "direct")
+    if profile.preview && profile.folder.is_empty() { profile.folder = std.path.join_in(.Windows, dir, "sample") }
+    let cmd = std.sys.command(std.path.join_in(.Windows, dir, "openimsg-direct.exe"))
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let child = std.sys.spawn_io(cmd, opts)?
+    let version: u64 = 0
+    let job = Request { action: .Connect }
+    loop {
+        let reply = try {
+            let call = direct_call(job, profile)?
+            let data = exchange(mut child, call)?
+            direct_result(job, data, mut version)?
+        } catch {
+            Failure { reason } => Response { action: job.action, guid: job.guid.clone(), error: reason },
+            std.sys.IoError { .. } => Response { action: job.action, guid: job.guid.clone(), error: "imsg unavailable. Reconnect." },
+        }
+        let failed = !reply.error.is_empty()
+        publish(hwnd, replies, move reply)
+        if failed { std.sys.IoChild.abort(move child); return }
+        job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        if job.action == .Disconnect { break }
+    }
+    // Every acknowledged write is already saved; the UI has left this profile.
+    let _ = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => return }
+}
+
+test "direct mode sends exact text to one canonical peer and never sends in preview" {
+    assert direct_peer("tel:+15550101") && direct_peer("mailto:ada+t@example.com")
+    assert !direct_peer("tel:+1555,123") && !direct_peer("group-42") && !direct_peer("mailto:a@b,c@d")
+    assert local_folder("C:\\Profiles\\imsg") && !local_folder("https://mac") && !local_folder("\\\\host\\dir")
+    let p = Profile { folder: "C:\\profile", preview: true }
+    let req = Request { action: .Send, guid: "tel:+15550101", text: "--bold \"Hi\"\n👋" }
+    let denied = try { let _ = direct_call(req, p)?; false } catch { Failure { .. } => true }
+    assert denied
+    p.preview = false
+    let call = std.json.decode<DirectCall>(std.json.encode(direct_call(req, p)?))?
+    assert call.chat == req.guid && call.text == req.text && call.op == "send"
+}
+
+test "direct history respects unsends, verification and the Apple epoch" {
+    let rows = std.json.decode<DirectResult>(r#"{"messages":[{"guid":"3","sender":"me","text":"hey","timestamp_ns":1234000000,"is_from_me":true,"unsent":false},{"guid":"2","sender":"a","text":"hidden","timestamp_ns":null,"is_from_me":false,"unsent":true},{"guid":"1","sender":"a","text":"hidden","timestamp_ns":null,"is_from_me":false,"unsent":false,"verified":false}]}"#)?
+    let v: u64 = 0
+    let reply = direct_result(Request { action: .History }, rows, mut v)?
+    assert reply.messages[0].is_from_me && reply.messages[0].date_created == .Some(978307201234)
+    assert body(reply.messages[1]) == "[Unsent]" && body(reply.messages[2]) == "[Unverified message]"
+}
+
+test "direct replies require an unambiguous peer and explicit send success" {
+    let rows = std.json.decode<DirectResult>(r#"{"chats":[{"id":"tel:+15550101","participants":["tel:+15550101"],"one_to_one":true,"unread_count":1},{"id":"mailto:m@example.com","participants":["tel:+15550101","mailto:m@example.com"],"one_to_one":false,"unread_count":0}]}"#)?
+    let v: u64 = 0
+    let chats = direct_result(Request { action: .Connect }, rows, mut v)?.chats
+    assert chats[0].writable && !chats[1].writable
+    let check = Request { action: .Check }
+    assert direct_result(check, DirectResult { changed: .Some(true) }, mut v)?.change == "1"
+    assert direct_result(check, DirectResult { changed: .Some(false) }, mut v)?.change == "1"
+    let send = Request { action: .Send }
+    let rejected = try { let _ = direct_result(send, DirectResult {}, mut v)?; false } catch { Failure { .. } => true }
+    assert rejected
+    assert direct_result(send, DirectResult { changed: .Some(true) }, mut v)?.error.is_empty()
+}

@@ -1,0 +1,429 @@
+namespace openimsg
+
+@c_fn("openimsg_proc")
+priv fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64, _id: u64, state: u64) -> u64 {
+    provide { Win } {
+        if msg == 2 { Win.quit(0); return 0 }
+        if msg == 20 { return 1 }
+        if msg == 5 || msg == 0x232 || msg == 273 {
+            let _ = Win.post(hwnd, if msg == 273 { COMMAND } else { RESIZE }, wp, lp)
+            return 0
+        }
+        if msg == 36 && lp != 0 {
+            let _ = Win.default_proc(hwnd, msg, wp, lp)
+            provide { std.Unsafe } {
+                let ptr = std.ffi.MutPtr.from_raw<Limits>(lp)
+                let limits = ptr.read()
+                limits.min_w = 360
+                limits.min_h = 555
+                ptr.write(limits)
+            }
+            return 0
+        }
+        if msg == PAINT || msg == DRAW_ITEM {
+            if std.hot.try_box_take<App>(state) is .Some(a) {
+                defer std.hot.box_put(state, move a)
+                if msg == PAINT { paint(mut a); return 0 }
+                if lp != 0 {
+                    let item = provide { std.Unsafe } { std.ffi.Ptr.from_raw<Item>(lp).read() }
+                    draw_item(a, item)
+                    return 1
+                }
+            }
+        }
+        Win.default_proc(hwnd, msg, wp, lp)
+    }
+}
+
+priv fn redraw(ui: Controls) needs { Win } {
+    for control in [ui.hwnd, ui.list, ui.blue, ui.relay, ui.direct, ui.send, ui.connect, ui.back, ui.refresh, ui.demo] {
+        let _ = Win.invalidate(control, 0, 0)
+    }
+}
+
+priv fn filter(mut a: App) needs { Win } {
+    let list = a.ui.list
+    let query = std.text.lower(text_of(a.ui.search).trim())
+    let top = Win.send(list, 0x18e, 0, 0)
+    let visible = !a.compact || a.picker || a.guid.is_empty()
+    if visible { let _ = Win.send(list, 11, 0, 0) }
+    let _ = Win.send(list, 0x184, 0, 0)
+    a.shown.clear()
+    for i in 0..a.chats.len() {
+        let chat = a.chats[i]
+        let name = title(chat)
+        if !std.text.lower(name).contains(query) && !std.text.lower(chat.chat_identifier).contains(query) { continue }
+        let _ = Win.send_text(list, 0x180, 0, wide(name))
+        if chat.guid == a.guid { let _ = Win.send(list, 0x186, a.shown.len(), 0) }
+        a.shown.push(i)
+    }
+    if top < a.shown.len() && query.is_empty() { let _ = Win.send(list, 0x197, top, 0) }
+    if visible { let _ = Win.send(list, 11, 1, 0) }
+    let _ = Win.invalidate(list, 0, 0)
+}
+
+priv fn queue(mut a: App, jobs: std.sync.Channel<Request>, move job: Request) {
+    if jobs.try_send(move job) is .Ok(_) { a.pending += 1 }
+}
+
+priv fn direct_closed(a: App) -> bool { a.mode == .Direct && a.sync_failed }
+
+priv fn can_sync(a: App) -> bool { a.connected && !a.demo && !a.preview && !direct_closed(a) }
+
+priv fn load_history(mut a: App, jobs: std.sync.Channel<Request>) {
+    if a.guid.is_empty() || a.loading || direct_closed(a) { return }
+    a.loading = true
+    let id = a.guid.clone()
+    queue(mut a, jobs, Request { action: .History, guid: id })
+}
+
+priv fn demo_history(id: str) -> Vec<Message> {
+    if id == "trail" {
+        return [
+            Message { guid: "4", text: .Some("See you at the trailhead!"), is_from_me: true },
+            Message { guid: "3", text: .Some("Perfect. I'll bring coffee ☕") },
+            Message { guid: "2", text: .Some("Let's do 8:30. The light should be good then."), is_from_me: true },
+            Message { guid: "1", text: .Some("What time are we hiking tomorrow?") },
+        ]
+    }
+    [Message { guid: "5", text: .Some("The table is booked for six.") }]
+}
+
+// Allocate a selectable native transcript only while the reader is open.
+priv fn update_text_view(a: App) needs { Win } {
+    if !a.text_view { return }
+    let output = ""
+    for i in 0..a.messages.len() {
+        let m = a.messages[a.messages.len() - 1 - i]
+        if m.is_from_me { output.push("You") }
+        else if m.handle is .Some(person) { output.push(person.address) }
+        else { output.push(a.name) }
+        output.push("  ${clock(m.date_created)}\r\n${body(m)}\r\n\r\n")
+    }
+    let _ = Win.set(a.ui.plain, wide(output))
+    let end = Win.length(a.ui.plain).to_u64()
+    let _ = Win.send(a.ui.plain, 0xb1, end, end)
+    let _ = Win.send(a.ui.plain, 0xb7, 0, 0)
+}
+
+priv fn choose(mut a: App, jobs: std.sync.Channel<Request>, index: u64) needs { Win } {
+    if index >= a.chats.len() || a.sending { return }
+    let id = a.chats[index].guid.clone()
+    if id == a.guid || id.is_empty() { return }
+    if !a.guid.is_empty() {
+        let draft = text_of(a.ui.draft)
+        if !draft.is_empty() { a.drafts.insert(a.guid.clone(), move draft) }
+    }
+    a.guid = id
+    a.name = title(a.chats[index])
+    a.messages.clear()
+    a.scroll = 0
+    a.max_scroll = 0
+    if !direct_closed(a) { a.problem = "" }
+    a.status = ""
+    let _ = Win.set(a.ui.draft, wide(a.drafts.remove(a.guid) ?? ""))
+    a.writable = a.mode != .Direct || (!a.preview && a.chats[index].writable && !a.sync_failed)
+    let _ = Win.enable(a.ui.draft, if a.writable { 1 } else { 0 })
+    let _ = Win.enable(a.ui.send, if a.writable { 1 } else { 0 })
+    if a.demo { a.messages = demo_history(a.guid) } else { load_history(mut a, jobs) }
+    update_text_view(a)
+}
+
+priv fn inbox(mut a: App, jobs: std.sync.Channel<Request>) needs { Win } {
+    a.connected = true
+    a.status = ""
+    a.problem = ""
+    let _ = Win.set(a.ui.key, wide(""))
+    let _ = Win.enable(a.ui.draft, 0)
+    let _ = Win.enable(a.ui.send, 0)
+    choose(mut a, jobs, 0)
+    layout(mut a)
+    filter(mut a)
+    let _ = Win.focus(if a.writable { a.ui.draft } else if a.compact && !a.guid.is_empty() { a.ui.refresh } else { a.ui.search })
+    if can_sync(a) { let _ = Win.timer(a.ui.hwnd, 1, if a.mode == .Blue { 2500 } else { 1000 }, 0) }
+}
+
+priv fn demo(mut a: App, jobs: std.sync.Channel<Request>) needs { Win } {
+    a.demo = true
+    a.chats = [
+        Chat { guid: "trail", chat_identifier: "Mira Chen", last_message: .Some(demo_history("trail")[0].clone()) },
+        Chat { guid: "dinner", chat_identifier: "Dinner club", last_message: .Some(demo_history("dinner")[0].clone()) },
+    ]
+    inbox(mut a, jobs)
+}
+
+priv fn refresh(mut a: App, jobs: std.sync.Channel<Request>) {
+    if !can_sync(a) { return }
+    load_history(mut a, jobs)
+    queue(mut a, jobs, Request { action: .Chats })
+}
+
+priv fn enable_login(ui: Controls, enabled: i32) needs { Win } {
+    for control in [ui.url, ui.key, ui.connect, ui.blue, ui.relay, ui.direct, ui.demo] {
+        let _ = Win.enable(control, enabled)
+    }
+}
+
+priv fn sending(mut a: App, active: bool) needs { Win } {
+    a.sending = active
+    for control in [a.ui.list, a.ui.search, a.ui.send, a.ui.draft, a.ui.back] {
+        let _ = Win.enable(control, if active { 0 } else { 1 })
+    }
+    if !active { let _ = Win.focus(a.ui.draft) }
+}
+
+priv fn submit(mut a: App, jobs: std.sync.Channel<Request>) needs { Win } {
+    if a.sending || !a.writable || a.guid.is_empty() { return }
+    let text = text_of(a.ui.draft)
+    if text.trim().is_empty() { return }
+    a.scroll = 0
+    if a.demo {
+        a.messages.insert(0, Message { guid: "local", text: .Some(text), is_from_me: true }) catch { NotFound {} => return }
+        if a.messages.len() > 60 { let _ = a.messages.pop() catch { NotFound {} => return } }
+        update_text_view(a)
+        let _ = Win.set(a.ui.draft, wide(""))
+        a.status = "Demo only. Nothing was sent."
+        return
+    }
+    a.problem = ""
+    a.status = "Sending…"
+    sending(mut a, true)
+    let id = a.guid.clone()
+    queue(mut a, jobs, Request { action: .Send, guid: id, text })
+}
+
+priv fn received(mut a: App, jobs: std.sync.Channel<Request>, move reply: Response) needs { Win } {
+    if a.pending == 0 { return }
+    a.pending -= 1
+    if reply.action == .Connect { enable_login(a.ui, 1) }
+    if reply.action == .History {
+        a.loading = false
+        if reply.guid != a.guid { load_history(mut a, jobs); return }
+    }
+    if reply.action == .Send { sending(mut a, false) }
+    if !reply.error.is_empty() {
+        a.status = ""
+        a.problem = reply.error.clone()
+        if reply.action == .Check { a.sync_failed = true }
+        if a.mode == .Direct && a.connected {
+            a.sync_failed = true
+            a.writable = false
+            let _ = Win.enable(a.ui.send, 0)
+            layout(mut a)
+        }
+        if reply.action == .Send {
+            a.problem = if a.mode == .Direct { "Send unconfirmed. Check delivery before reconnecting." }
+                else { "Send unconfirmed. Check Messages before retrying." }
+            load_history(mut a, jobs)
+        }
+        return
+    }
+    match reply.action {
+        .Connect => {
+            a.chats = move reply.chats
+            inbox(mut a, jobs)
+        },
+        .Chats => {
+            if a.chats != reply.chats {
+                a.chats = move reply.chats
+                if a.guid.is_empty() { choose(mut a, jobs, 0); layout(mut a) }
+                filter(mut a)
+            }
+        },
+        .History => {
+            if a.messages != reply.messages {
+                a.messages = move reply.messages
+                update_text_view(a)
+            }
+        },
+        .Send => {
+            let _ = Win.set(a.ui.draft, wide(""))
+            a.status = if a.mode == .Direct { "Submitted to imsg · Delivery unconfirmed" } else { "Accepted by server" }
+            refresh(mut a, jobs)
+        },
+        .Check => {
+            if a.revision != reply.change || a.sync_failed {
+                if a.sync_failed { a.problem = ""; a.sync_failed = false }
+                a.revision = move reply.change
+                refresh(mut a, jobs)
+            }
+        },
+        .Disconnect => {},
+    }
+}
+
+priv fn command(mut a: App, jobs: std.sync.Channel<Request>, control: u64, code: u64) needs { Win } {
+    let ui = a.ui.clone()
+    if !a.connected {
+        if code != 0 || a.pending != 0 { return }
+        a.problem = ""
+        if control == ui.blue || control == ui.relay || control == ui.direct {
+            let mode: Mode = if control == ui.direct { .Direct } else if control == ui.relay { .Relay } else { .Blue }
+            if a.mode != mode {
+                a.mode = mode
+                a.preview = false
+                let _ = Win.set(ui.url, wide(if mode == .Relay { "http://127.0.0.1:8787" } else { "" }))
+                let _ = Win.set(ui.key, wide(""))
+                let _ = Win.send_text(ui.url, 0x1501, 1, wide(if mode == .Direct { "C:\\…\\imsg" } else { "https://mac.example.com" }))
+                let _ = Win.set(ui.connect, wide(if mode == .Direct { "Connect live" } else { "Connect" }))
+                let _ = Win.set(ui.demo, wide(if mode == .Direct { "Preview offline" } else { "Try offline demo" }))
+                layout(mut a)
+            }
+        } else if a.mode == .Direct && (control == ui.connect || control == ui.demo) {
+            let folder = text_of(ui.url).trim()
+            let preview = control == ui.demo
+            if !(preview && folder.is_empty()) && !local_folder(folder) {
+                a.problem = "Enter a local folder path for your imsg profile."
+                return
+            }
+            a.preview = preview
+            enable_login(ui, 0)
+            a.status = if preview { "Opening preview…" } else { "Connecting to imsg…" }
+            queue(mut a, jobs, Request { action: .Connect, direct: .Some(Profile { folder, preview }) })
+        } else if control == ui.demo {
+            demo(mut a, jobs)
+        } else if control == ui.connect {
+            let auth = login(text_of(ui.url).trim(), text_of(ui.key), a.mode == .Relay)
+            if auth.is_none() {
+                a.problem = "Enter an HTTPS server URL or http://127.0.0.1:port and a credential."
+                return
+            }
+            enable_login(ui, 0)
+            a.status = "Connecting…"
+            queue(mut a, jobs, Request { action: .Connect, auth })
+        }
+    } else if control == ui.list && code == 1 {
+        let index = Win.send(ui.list, 0x188, 0, 0)
+        if index < a.shown.len() {
+            let row = a.shown[index]
+            choose(mut a, jobs, row)
+            if a.compact {
+                a.picker = false
+                layout(mut a)
+                let _ = Win.focus(if a.writable { ui.draft } else { ui.refresh })
+            }
+        }
+    } else if control == ui.search && code == 0x300 {
+        filter(mut a)
+    } else if control == ui.send && code == 0 {
+        submit(mut a, jobs)
+    } else if control == ui.refresh && code == 0 && a.compact && !a.sending {
+        a.picker = true
+        layout(mut a)
+        let _ = Win.focus(ui.search)
+    } else if control == ui.refresh && code == 0 && a.pending == 0 && can_sync(a) {
+        a.problem = ""
+        a.status = ""
+        refresh(mut a, jobs)
+    } else if control == ui.back && code == 0 && !a.sending {
+        if a.pending > 0 { a.status = "Wait for sync to finish, then disconnect."; return }
+        if (!text_of(ui.draft).is_empty() || a.drafts.len() > 0)
+            && Win.alert(ui.hwnd, wide("Discard unsent drafts?"), wide("Disconnect"), 0x124) != 6 { return }
+        let _ = jobs.try_send(Request { action: .Disconnect })
+        let _ = Win.set(ui.draft, wide(""))
+        let _ = Win.set(ui.plain, wide(""))
+        let _ = Win.set(ui.search, wide(""))
+        let _ = Win.send(ui.list, 0x184, 0, 0)
+        a = App { ui: ui.clone(), mode: a.mode }
+        layout(mut a)
+        let _ = Win.focus(ui.url)
+    }
+}
+
+priv fn handle(mut a: App, jobs: std.sync.Channel<Request>, replies: std.sync.Channel<Response>, e: Event) -> bool needs { Win } {
+    let ui = a.ui.clone()
+    if e.msg == READY || (e.msg == TIMER && a.pending > 0) {
+        let .Ok(reply) = replies.try_recv() else { return true }
+        if reply.action == .Check && !a.sync_failed && reply.change == a.revision && reply.error.is_empty() {
+            a.pending -= 1
+            return true
+        }
+        received(mut a, jobs, move reply)
+    } else if e.msg == RESIZE {
+        layout(mut a)
+    } else if e.msg == COMMAND {
+        let code = (e.wp >> 16) & 65535
+        if code != 0 && code != 1 && code != 0x300 && code != 0x100 && code != 0x200 { return true }
+        if code == 0x300 && e.lp != ui.search { return true }
+        command(mut a, jobs, e.lp, code)
+    } else if e.msg == TIMER {
+        if can_sync(a) && a.pending == 0 {
+            a.ticks += 1
+            if a.sync_failed && a.ticks % 10 != 0 { return true }
+            if a.ticks % 30 == 0 { refresh(mut a, jobs) }
+            else { queue(mut a, jobs, Request { action: .Check }) }
+        }
+        return true
+    } else if e.msg == KEY_DOWN && e.wp == 9 {
+        let _ = Win.focus(Win.next(ui.hwnd, e.hwnd, if Win.key(16) < 0 { 1 } else { 0 }))
+    } else if e.msg == KEY_DOWN && e.wp == 13 {
+        if a.connected && e.hwnd == ui.draft { submit(mut a, jobs) }
+        else if !a.connected && (e.hwnd == ui.key || e.hwnd == ui.url) {
+            command(mut a, jobs, if a.mode == .Direct { ui.demo } else { ui.connect }, 0)
+        }
+        else if e.hwnd == ui.list { command(mut a, jobs, ui.list, 1); if a.writable { let _ = Win.focus(ui.draft) } }
+        else if e.hwnd == ui.search { let _ = Win.focus(ui.list) }
+        else { let _ = Win.send(e.hwnd, 0xf5, 0, 0) }
+    } else if e.msg == KEY_DOWN && e.wp == 116 && can_sync(a) && a.pending == 0 {
+        a.problem = ""
+        refresh(mut a, jobs)
+    } else if e.msg == KEY_DOWN && e.wp == 117 && a.connected && !a.guid.is_empty() {
+        a.text_view = !a.text_view
+        a.picker = false
+        layout(mut a)
+        if a.text_view { update_text_view(a) } else { let _ = Win.set(ui.plain, wide("")) }
+        let _ = Win.focus(if a.text_view { ui.plain } else if a.writable { ui.draft } else { ui.refresh })
+    } else if e.msg == KEY_DOWN && e.wp == 70 && Win.key(17) < 0 && a.connected {
+        if a.compact { a.picker = true; layout(mut a) }
+        let _ = Win.focus(ui.search)
+    } else if a.connected && !a.text_view && ((e.msg == WHEEL && e.hwnd != ui.list) || (e.msg == KEY_DOWN && (e.wp == 33 || e.wp == 34))) {
+        let delta: i32 = if e.msg == WHEEL { if (e.wp & 0x80000000) == 0 { 96 } else { -96 } }
+            else if e.wp == 33 { 340 } else { -340 }
+        a.scroll = std.num.clamp(a.scroll + delta, 0, a.max_scroll)
+    } else { return false }
+    redraw(ui)
+    true
+}
+
+priv fn run(hwnd: u64, offline: bool) needs { Win, Http, std.tasks.Tasks, std.sys.Process } {
+    let ui = controls(hwnd)
+    let jobs = std.sync.Channel.new<Request>(0)
+    let replies = std.sync.Channel.new<Response>(0)
+    let app = App { ui: ui.clone() }
+    if offline { demo(mut app, jobs) } else { layout(mut app) }
+    let state = std.hot.box_new(move app)
+    defer std.hot.box_drop<App>(state)
+    let _ = Win.subclass(hwnd, Win.proc().raw(), 1, state)
+    let _ = Win.show(hwnd, 5)
+    let _ = Win.focus(if offline { ui.draft } else { ui.url })
+    scope {
+        let task = fork { worker(hwnd, jobs, replies) }
+        let e = Event {}
+        while Win.message(mut e, 0, 0, 0) > 0 {
+            let app_state = std.hot.box_take<App>(state)
+            let handled = handle(mut app_state, jobs, replies, e)
+            std.hot.box_put(state, move app_state)
+            if !handled {
+                let _ = Win.translate(e)
+                let _ = Win.dispatch(e)
+            }
+        }
+        std.sync.Channel.close(jobs)
+        std.tasks.Task.join_ok(move task)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
+    for face in [ui.normal, ui.bold, ui.small, ui.heading] { let _ = Win.free(face) }
+}
+
+pub fn main() -> u8 {
+    // Retain the callback referenced by @c_symbol when the linker removes unused code.
+    if false { let _ = window_proc(0, 0, 0, 0, 0, 0) }
+    provide { Win, Http, std.tasks.PoolTasks, std.sys.Host } {
+        let _ = Win.scaling(-5)
+        let hwnd = Win.create(0, wide("STATIC"), wide("openimsg"), 0x02cf0000, std.i32.MIN, 0, 1024, 714, 0, 0, 0, 0)
+        if hwnd == 0 { return 1 }
+        run(hwnd, std.os.args().contains("--demo"))
+        0
+    }
+}

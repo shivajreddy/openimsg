@@ -1,0 +1,168 @@
+namespace openimsg
+
+priv shareable extern service Http {
+    fn open(@ptr agent: [u16], proxy: u32, name: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn request(conn: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn option(req: u64, key: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption"
+    fn send(req: u64, @ptr headers: [u16], count: u32, @ptr data: [u8], size: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(req: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn headers(req: u64, kind: u32, key: u64, mut status: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn read(req: u64, @ptr mut data: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData"
+    fn close(handle: u64) -> i32 = "WinHttpCloseHandle"
+    fn guid(@ptr mut bytes: [u8]) -> i32 = "CoCreateGuid"
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let v = std.utf16.utf8_to_utf16(s)
+    v.push(0)
+    v
+}
+
+priv struct Failure { reason: str = "Can't reach the server. Check the URL, tunnel and TLS certificate." }
+
+// WinHTTP retains the request body until WinHttpReceiveResponse returns.
+priv fn keep(_data: str) {}
+
+priv fn post(conn: u64, auth: Login, route: str, data: str) -> str needs { Http } fails { Failure } {
+    let path = path_for(auth, route)
+    let flags: u32 = if auth.secure { 0x00800000 } else { 0 }
+    let req = Http.request(conn, wide("POST"), wide(path), 0, 0, 0, flags)
+    if req == 0 { fail Failure {} }
+    defer { let _ = Http.close(req) }
+    // Disable redirects, cookies and automatic logon for this credentialed request.
+    let disabled: u32 = 7
+    if Http.option(req, 63, mut disabled, 4) == 0 { fail Failure {} }
+    let headers = "Content-Type: application/json\r\n"
+    if auth.relay { headers.push("Authorization: Bearer ${auth.secret}\r\n") }
+    let size = data.len().to_u32()
+    defer keep(data)
+    if Http.send(req, wide(headers), std.u32.MAX, data, size, size, 0) == 0 || Http.receive(req, 0) == 0 {
+        fail Failure {}
+    }
+    let status: u32 = 0
+    let len: u32 = 4
+    if Http.headers(req, 0x20000013, 0, mut status, mut len, 0) == 0 { fail Failure {} }
+    if status == 401 || status == 403 { fail Failure { reason: "Check the password or token and server type." } }
+    if status == 503 && auth.relay { fail Failure { reason: "Restart openimsg on your Mac, then press F5." } }
+    if status < 200 || status >= 300 { fail Failure { reason: "Server returned HTTP $status." } }
+    let buffer = Vec.filled<u8>(16384, 0)
+    let response = std.bytes.Bytes.new()
+    loop {
+        let n: u32 = 0
+        if Http.read(req, mut buffer, 16384, mut n) == 0 { fail Failure {} }
+        if n == 0 { break }
+        if response.len() + n.to_u64() > 4194304 { fail Failure { reason: "Response exceeds 4 MiB." } }
+        response.push_bytes(buffer[0..n.to_u64()])
+    }
+    response.to_str() catch { _ => fail Failure { reason: "Invalid response encoding." } }
+}
+
+@derive(Copy, Eq)
+priv enum Action { Connect, Chats, History, Send, Check, Disconnect }
+
+priv struct Request {
+    action: Action
+    auth: Option<Login> = .None
+    direct: Option<Profile> = .None
+    guid: str = ""
+    text: str = ""
+}
+
+priv struct Response {
+    action: Action
+    guid: str = ""
+    error: str = ""
+    chats: Vec<Chat> = []
+    messages: Vec<Message> = []
+    change: str = ""
+}
+
+@derive(std.Json)
+priv struct Change { version: str }
+
+priv fn fetch(conn: u64, auth: Login, job: Request) -> Response needs { Http } fails { Failure, std.json.Bad } {
+    let reply = Response { action: job.action, guid: job.guid.clone() }
+    match job.action {
+        .Disconnect => {},
+        .Connect | .Chats => {
+            let data = post(conn, auth, "chat/query", r#"{"limit":80,"with":["participants"]}"#)?
+            let chats = std.json.decode<Chats>(data)?
+            if auth.relay {
+                reply.chats = move chats.data
+            } else {
+                let latest = post(conn, auth, "message/query", r#"{"limit":100,"sort":"DESC","with":["chats"]}"#)?
+                let activity = std.json.decode<Activity>(latest)?
+                reply.chats = active_chats(activity, chats)
+            }
+        },
+        .History => {
+            let query = Query { chat_guid: job.guid.clone() }
+            let data = post(conn, auth, "message/query", std.json.encode(query))?
+            reply.messages = std.json.decode<History>(data)?.data
+        },
+        .Send => {
+            let bytes = Vec.filled<u8>(16, 0)
+            if Http.guid(mut bytes) != 0 { fail Failure {} }
+            let send = Send { chat_guid: job.guid.clone(), message: job.text.clone(), temp_guid: std.enc.hex_str(bytes) }
+            let data = post(conn, auth, "message/text", std.json.encode(send))?
+            let result = std.json.decode<Receipt>(data)?
+            if result.status < 200 || result.status >= 300 { fail Failure {} }
+        },
+        .Check => {
+            if auth.relay {
+                reply.change = std.json.decode<Change>(post(conn, auth, "changes", "{}")?)?.version
+            } else {
+                let data = post(conn, auth, "message/query", r#"{"limit":1,"sort":"DESC"}"#)?
+                let recent = std.json.decode<History>(data)?
+                if !recent.data.is_empty() { reply.change = recent.data[0].guid.clone() }
+            }
+        },
+    }
+    reply
+}
+
+priv fn publish(hwnd: u64, replies: std.sync.Channel<Response>, move reply: Response) needs { Win } {
+    let _ = replies.try_send(move reply)
+    let _ = Win.post(hwnd, READY, 0, 0)
+}
+
+priv fn worker(hwnd: u64, jobs: std.sync.Channel<Request>, replies: std.sync.Channel<Response>) needs { Http, Win, std.sys.Process } {
+    let session: u64 = 0
+    let conn: u64 = 0
+    let auth: Option<Login> = .None
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        if job.action == .Connect || job.action == .Disconnect {
+            if conn != 0 { let _ = Http.close(conn) }
+            conn = 0
+            auth = job.auth.clone()
+            if job.action == .Disconnect { continue }
+            if job.direct is .Some(profile) {
+                direct_session(hwnd, jobs, replies, profile.clone()) catch {
+                    std.sys.IoError { .. } => publish(hwnd, replies, Response { action: .Connect, error: "Can't start direct\\openimsg-direct.exe." }),
+                    NotFound {} => publish(hwnd, replies, Response { action: .Connect, error: "Can't find the openimsg directory." }),
+                }
+                continue
+            }
+            if session == 0 {
+                session = Http.open(wide("openimsg/0.1"), 1, 0, 0, 0)
+                let _ = Http.timeouts(session, 4000, 4000, 8000, 20000)
+            }
+            if auth is .Some(a) { conn = Http.connect(session, wide(a.host), a.port, 0) }
+        }
+        let .Some(a) = auth else {
+            publish(hwnd, replies, Response { action: job.action, guid: job.guid.clone(), error: "Disconnected. Reconnect to imsg." })
+            continue
+        }
+        let reply = fetch(conn, a, job) catch {
+            Failure { reason } => Response { action: job.action, guid: job.guid.clone(), error: reason },
+            std.json.Bad { .. } => Response { action: job.action, guid: job.guid.clone(), error: "Unexpected reply. Check server type." },
+        }
+        if job.action == .Connect && !reply.error.is_empty() { auth = .None }
+        publish(hwnd, replies, move reply)
+    }
+    if conn != 0 { let _ = Http.close(conn) }
+    if session != 0 { let _ = Http.close(session) }
+}

@@ -1,0 +1,157 @@
+namespace openimsg
+
+@derive(std.Json, Eq)
+priv struct Handle {
+    address: str
+}
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+priv struct Message {
+    guid: str
+    text: Option<str> = .None
+    is_from_me: bool = false
+    date_created: Option<i64> = .None
+    handle: Option<Handle> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+priv struct Chat {
+    guid: str
+    chat_identifier: str
+    display_name: Option<str> = .None
+    participants: Vec<Handle> = []
+    last_message: Option<Message> = .None
+    unread_count: u64 = 0
+    writable: bool = true
+}
+
+@derive(std.Json)
+priv struct Chats { data: Vec<Chat> }
+
+@derive(std.Json)
+priv struct History { data: Vec<Message> }
+
+@derive(std.Json)
+priv struct Entry {
+    @std.Json(flatten: true) message: Message
+    chats: Vec<Chat>
+}
+
+@derive(std.Json)
+priv struct Activity { data: Vec<Entry> }
+
+// BlueBubbles pages by chat creation ID before sorting, which can hide active older threads.
+priv fn active_chats(activity: Activity, fallback: Chats) -> Vec<Chat> {
+    let rows: Vec<Chat> = []
+    let seen: Set<str> = Set.new()
+    for entry in activity.data {
+        for chat in entry.chats {
+            if !seen.insert(chat.guid.clone()) { continue }
+            rows.push(Chat { last_message: .Some(entry.message.clone()), ..chat.clone() })
+            if rows.len() == 80 { return rows }
+        }
+    }
+    for chat in fallback.data {
+        if seen.insert(chat.guid.clone()) { rows.push(chat.clone()) }
+        if rows.len() == 80 { break }
+    }
+    rows
+}
+
+@derive(std.Json, Copy)
+priv struct Receipt { status: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Query {
+    chat_guid: str
+    sort: str = "DESC"
+    limit: u64 = 60
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Send {
+    chat_guid: str
+    message: str
+    temp_guid: str
+    method: str = "apple-script"
+}
+
+priv fn title(chat: Chat) -> str {
+    if chat.display_name is .Some(name) && !name.trim().is_empty() { return name.clone() }
+    if chat.participants.len() > 1 {
+        let names: Vec<str> = []
+        for person in chat.participants { names.push(person.address.clone()) }
+        return std.text.join(names, ", ")
+    }
+    chat.chat_identifier.clone()
+}
+
+priv fn body(m: Message) -> str {
+    if m.text is .Some(text) {
+        let clean = text.replace("￼", "[Attachment]")
+        if !clean.trim().is_empty() { return clean }
+    }
+    "[Attachment or event]"
+}
+
+priv struct Login {
+    host: str
+    port: u16
+    secure: bool
+    relay: bool
+    secret: str
+}
+
+priv fn login(url: str, key: str, relay: bool) -> Option<Login> {
+    let u = std.url.parse_view(url) catch { std.Malformed { .. } => return .None }
+    let secure = u.scheme == "https"
+    if !secure && !(u.scheme == "http" && u.host == "127.0.0.1") { return .None }
+    if !u.userinfo.is_empty() || u.host.is_empty() || u.host.contains("%") || u.port == .Some(0)
+        || !(u.path == "" || u.path == "/") || u.query.is_some() || u.fragment.is_some() { return .None }
+    if key.trim().is_empty() || key.contains("\r") || key.contains("\n") { return .None }
+    .Some(Login {
+        host: u.host.to_owned(), port: u.port ?? (if secure { 443 } else { 80 }),
+        secure, relay, secret: key.clone()
+    })
+}
+
+priv fn path_for(auth: Login, route: str) -> str {
+    let path = "/api/v1/$route"
+    if !auth.relay {
+        path.push("?guid=")
+        std.url.encode_component(mut path, auth.secret)
+    }
+    path
+}
+
+test "BlueBubbles wire types tolerate nulls, extra fields, groups and emoji" {
+    let rows = std.json.decode<Chats>(r#"{"data":[{"chatIdentifier":"chat1","guid":"iMessage;+;chat1","displayName":null,"participants":[{"address":"Ada"},{"address":"Ted","extra":true}],"lastMessage":{"guid":"a","text":"Hi 👋","isFromMe":true,"handle":null,"dateCreated":123}}],"status":200}"#)?
+    assert title(rows.data[0]) == "Ada, Ted"
+    let .Some(m) = rows.data[0].last_message else { assert false; return }
+    assert m.is_from_me && m.date_created == .Some(123) && body(m) == "Hi 👋"
+    assert std.json.encode(Query { chat_guid: "a" }).contains(r#""chatGuid":"a""#)
+    assert std.json.encode(Send { chat_guid: "a", message: "\"\n", temp_guid: "t" }).contains(r#""tempGuid":"t""#)
+}
+
+test "credentials are confined to the selected server and authentication mode" {
+    assert login("http://mac.local:1234", "pw", false).is_none()
+    assert login("https://user@host", "pw", false).is_none()
+    assert login("https://host/?x", "pw", false).is_none()
+    assert login("https://host", "bad\nheader", true).is_none()
+    let .Some(bb) = login("https://mac.example:1234/", "x&y+#", false) else { assert false; return }
+    assert bb.port == 1234 && path_for(bb, "chat/query") == "/api/v1/chat/query?guid=x%26y%2B%23"
+    let .Some(mac) = login("http://127.0.0.1:8787", "token", true) else { assert false; return }
+    assert path_for(mac, "chat/query") == "/api/v1/chat/query"
+}
+
+test "old active chats come first and use only the newest preview" {
+    let recent = std.json.decode<Activity>(r#"{"data":[{"guid":"m2","text":"latest","isFromMe":true,"chats":[{"guid":"old","chatIdentifier":"Ada"}]},{"guid":"m1","text":"stale","chats":[{"guid":"old","chatIdentifier":"Ada"}]}]}"#)?
+    let chats = active_chats(recent, Chats { data: [Chat { guid: "new", chat_identifier: "Ted" }] })
+    assert chats.len() == 2 && chats[0].guid == "old" && chats[1].guid == "new"
+    let .Some(m) = chats[0].last_message else { assert false; return }
+    assert body(m) == "latest" && m.is_from_me
+}

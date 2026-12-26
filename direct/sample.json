@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "conversations": {
+    "mailto:mira@example.com": {
+      "id": "mailto:mira@example.com", "display_name": "Mira Chen",
+      "participants": ["mailto:mira@example.com"], "last_message_ns": 820005000000000000, "unread_count": 1
+    },
+    "group-1": {
+      "id": "group-1", "display_name": "Dinner club",
+      "participants": ["tel:+15550101", "tel:+15550102"], "group_version": 2, "unread_count": 0
+    }
+  },
+  "messages": {
+    "A": {
+      "guid": "A", "chat_id": "mailto:mira@example.com", "sender": "mailto:mira@example.com",
+      "text": "See you at the trailhead! 👋", "timestamp_ns": 820005000000000000,
+      "is_from_me": false, "verified": true, "is_audio_message": false, "unsent": false,
+      "attachments": [], "edits": [], "reactions": [], "delivered_by": [], "read_by": [], "played_by": []
+    },
+    "B": {
+      "guid": "B", "chat_id": "mailto:mira@example.com", "sender": "mailto:me@example.com",
+      "text": "I’ll bring the coffee.", "timestamp_ns": 820004940000000000,
+      "is_from_me": true, "is_audio_message": false, "unsent": false,
+      "attachments": [], "edits": [], "reactions": [], "delivered_by": [], "read_by": [], "played_by": []
+    },
+    "C": {
+      "guid": "C", "chat_id": "group-1", "sender": "tel:+15550101",
+      "text": "Table for six at 7?", "is_from_me": false, "is_audio_message": false, "unsent": false,
+      "attachments": [], "edits": [], "reactions": [], "delivered_by": [], "read_by": [], "played_by": []
+    }
+  },
+  "sync_tokens_b64": {}, "peer_devices": {}, "thread_group_ids": {}
+}

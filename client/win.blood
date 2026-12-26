@@ -1,0 +1,124 @@
+namespace openimsg
+
+priv const READY: u32 = 0x8001
+priv const COMMAND: u32 = 0x8002
+priv const RESIZE: u32 = 0x8003
+priv const PAINT: u32 = 15
+priv const DRAW_ITEM: u32 = 43
+priv const KEY_DOWN: u32 = 256
+priv const TIMER: u32 = 275
+priv const WHEEL: u32 = 522
+
+@repr(C) @derive(Copy)
+priv struct Rect {
+    left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Event {
+    hwnd: u64 = 0, msg: u32 = 0, wp: u64 = 0, lp: u64 = 0,
+    time: u32 = 0, x: i32 = 0, y: i32 = 0, reserved: u32 = 0
+}
+
+@repr(C)
+priv struct Paint {
+    dc: u64 = 0, erase: i32 = 0, rect: Rect = Rect {}, restore: i32 = 0,
+    update: i32 = 0, padding: [u8; 32] = [0; 32]
+}
+
+@repr(C) @derive(Copy)
+priv struct Item {
+    kind: u32, id: u32, index: u32, action: u32, state: u32,
+    hwnd: u64, dc: u64, rect: Rect, data: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Limits {
+    rx: i32, ry: i32, width: i32, height: i32, x: i32, y: i32,
+    min_w: i32, min_h: i32, max_w: i32, max_h: i32
+}
+
+@repr(C) @derive(Copy)
+priv struct LocalTime {
+    year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0,
+    hour: u16 = 0, minute: u16 = 0, second: u16 = 0, millis: u16 = 0
+}
+
+priv shareable extern service Win {
+    @c_symbol("openimsg_proc")
+    fn proc() -> std.ffi.CFn<u64>
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn image(module: u64, id: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW"
+    fn icon(dc: u64, x: i32, y: i32, handle: u64, width: i32, height: i32, frame: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx"
+    fn subclass(hwnd: u64, callback: u64, id: u64, data: u64) -> i32 = "SetWindowSubclass"
+    fn default_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 = "DefSubclassProc"
+    fn create(ex: u32, @ptr class_name: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, id: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn show(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
+    fn position(hwnd: u64, x: i32, y: i32, width: i32, height: i32, paint: i32) -> i32 = "MoveWindow"
+    fn enable(hwnd: u64, enabled: i32) -> i32 = "EnableWindow"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn set(hwnd: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn length(hwnd: u64) -> i32 = "GetWindowTextLengthW"
+    fn get(hwnd: u64, @ptr mut text: [u16], count: i32) -> i32 = "GetWindowTextW"
+    fn bounds(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect"
+    fn scaling(context: i64) -> u64 = "SetThreadDpiAwarenessContext"
+    fn clip(dc: u64, x: i32, y: i32, right: i32, bottom: i32) -> i32 = "IntersectClipRect"
+    fn focus(hwnd: u64) -> u64 = "SetFocus"
+    fn current() -> u64 = "GetFocus"
+    fn next(parent: u64, control: u64, back: i32) -> u64 = "GetNextDlgTabItem"
+    fn key(code: i32) -> i16 = "GetKeyState"
+    fn timer(hwnd: u64, id: u64, interval: u32, callback: u64) -> u64 = "SetTimer"
+    fn message(mut event: Event, hwnd: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn translate(event: Event) -> i32 = "TranslateMessage"
+    fn dispatch(event: Event) -> u64 = "DispatchMessageW"
+    fn send(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 = "SendMessageW"
+    fn send_text(hwnd: u64, msg: u32, wp: u64, @ptr text: [u16]) -> u64 = "SendMessageW"
+    fn post(hwnd: u64, msg: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    fn quit(code: i32) = "PostQuitMessage"
+    fn invalidate(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn begin(hwnd: u64, mut paint: Paint) -> u64 = "BeginPaint"
+    fn end(hwnd: u64, paint: Paint) -> i32 = "EndPaint"
+    fn draw(dc: u64, @ptr s: [u16], count: i32, mut r: Rect, flags: u32) -> i32 = "DrawTextW"
+    fn fill(dc: u64, r: Rect, brush: u64) -> i32 = "FillRect"
+    fn memory(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject"
+    fn stock(index: i32) -> u64 = "GetStockObject"
+    fn brush(dc: u64, color: u32) -> u32 = "SetDCBrushColor"
+    fn mode(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn color(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn round(dc: u64, x: i32, y: i32, right: i32, bottom: i32, rx: i32, ry: i32) -> i32 = "RoundRect"
+    fn font(h: i32, w: i32, e: i32, o: i32, weight: i32, italic: u32, under: u32, strike: u32, charset: u32, precision: u32, clip: u32, quality: u32, pitch: u32, @ptr face: [u16]) -> u64 = "CreateFontW"
+    fn free(obj: u64) -> i32 = "DeleteObject"
+    fn free_dc(dc: u64) -> i32 = "DeleteDC"
+    fn blit(dest: u64, x: i32, y: i32, w: i32, h: i32, source: u64, sx: i32, sy: i32, rop: u32) -> i32 = "BitBlt"
+    fn to_utc(ticks: LocalFileTime, mut time: LocalTime) -> i32 = "FileTimeToSystemTime"
+    fn local(zone: u64, utc: LocalTime, mut time: LocalTime) -> i32 = "SystemTimeToTzSpecificLocalTime"
+    fn now(mut time: LocalTime) = "GetLocalTime"
+    fn alert(hwnd: u64, @ptr text: [u16], @ptr title: [u16], flags: u32) -> i32 = "MessageBoxW"
+}
+
+@repr(C) @derive(Copy)
+priv struct LocalFileTime { ticks: u64 }
+
+priv fn text_of(hwnd: u64) -> str needs { Win } {
+    let len = Win.length(hwnd) + 1
+    let buf = Vec.filled<u16>(len.to_u64(), 0)
+    let size = Win.get(hwnd, mut buf, len)
+    std.utf16.utf16_to_utf8_lossy(buf[0..size.to_u64()])
+}
+
+priv fn clock(ms: Option<i64>) -> str needs { Win } {
+    let .Some(t) = ms else { return "" }
+    if t < 0 || t > 253402300799999 { return "" }
+    let utc = LocalTime {}
+    let time = LocalTime {}
+    let ticks = LocalFileTime { ticks: t.to_u64() * 10000 + 116444736000000000 }
+    if Win.to_utc(ticks, mut utc) == 0 || Win.local(0, utc, mut time) == 0 { return "" }
+    let today = LocalTime {}
+    Win.now(mut today)
+    let pad = if time.minute < 10 { "0" } else { "" }
+    let hm = "${time.hour}:$pad${time.minute}"
+    if today.day == time.day && today.month == time.month && today.year == time.year { return hm }
+    "${time.month}/${time.day}  $hm"
+}
