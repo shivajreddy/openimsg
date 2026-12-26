@@ -47,19 +47,22 @@ function Set-Field([int]$id, [string]$text) {
 }
 function Text-Length([int]$id) { [OpenImsgWindow]::SendMessage((Control $id), 14, 0, 0).ToInt32() }
 function Press([int]$button) { foreach ($msg in 0xa1, 0xa2) { $null = [OpenImsgWindow]::SendMessage($window, $msg, $button, 0) } }
-# The client draws its own title bar. Check what Windows relies on to drag, resize, minimize and restore it.
-function Test-Frame {
-    if ([OpenImsgWindow]::GetWindowLongW($window, -16) -band 0x10000) { throw 'Unexpected maximize button' }
+# Negative x counts from the right edge.
+function Hit-Test([int]$x, [int]$y) {
     $dpi = [OpenImsgWindow]::SetThreadDpiAwarenessContext(-5)
     $r = [int[]]::new(4)
     $null = [OpenImsgWindow]::GetWindowRect($window, $r)
     $null = [OpenImsgWindow]::SetThreadDpiAwarenessContext($dpi)
-    $right = $r[2] - $r[0]
+    $edge = if ($x -lt 0) { $r[2] } else { $r[0] }
+    [OpenImsgWindow]::SendMessage($window, 0x84, 0, (($r[1] + $y) -shl 16) -bor (($edge + $x) -band 0xffff)).ToInt32()
+}
+# The client draws its own title bar. Check what Windows relies on to drag, resize, minimize and restore it.
+function Test-Frame {
+    if ([OpenImsgWindow]::GetWindowLongW($window, -16) -band 0x10000) { throw 'Unexpected maximize button' }
     foreach ($spot in @('caption', 200, 20, 2), @('top edge', 200, 2, 12), @('left edge', 2, 300, 10), @('content', 200, 100, 1),
-        @('minimize', ($right - 77), 20, 8), @('close', ($right - 31), 20, 20)) {
-        $point = (($r[1] + $spot[2]) -shl 16) -bor (($r[0] + $spot[1]) -band 0xffff)
-        $hit = [OpenImsgWindow]::SendMessage($window, 0x84, 0, $point).ToInt32()
-        if ($hit -ne $spot[3]) { throw "The $($spot[0]) area returned hit test $hit" }
+        @('minimize', -77, 20, 8), @('close', -31, 20, 20)) {
+        # Ask again if a window manager moved the window in the meantime.
+        Wait-Until { (Hit-Test $spot[1] $spot[2]) -eq $spot[3] } "the $($spot[0]) hit test"
     }
     Wait-Until { [OpenImsgWindow]::Focus($window) -ne 0 } 'initial focus'
     $field = [OpenImsgWindow]::Focus($window)
