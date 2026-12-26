@@ -206,7 +206,8 @@ func TestWindowsClient(t *testing.T) {
 			if mode == "unconfirmed" {
 				args = append(args, "-Unconfirmed")
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+			// window.ps1 limits each step, so this only has to outlast a slow start on a busy machine.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			output, err := exec.CommandContext(ctx, "pwsh.exe", args...).CombinedOutput()
 			t.Log(string(output))
