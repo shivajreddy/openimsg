@@ -57,6 +57,24 @@ jobs:
           path: dist/openimsg-windows-x64.zip
           if-no-files-found: error
 
+  # Server 2022 is from the Windows 10 generation, and this copy only has what the ZIP contains.
+  windows-older:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+      - name: Run the ZIP's contents
+        run: |
+          tar.exe -xf dist\openimsg-windows-x64.zip -C dist
+          .\tests\direct.ps1
+          .\tests\window.ps1
+          .\tests\window.ps1 -Direct
+
   relay:
     runs-on: ubuntu-latest
     timeout-minutes: 10
