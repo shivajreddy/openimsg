@@ -31,3 +31,4 @@ try {
 } finally {
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
+exit 0 # The last helper call fails on purpose.

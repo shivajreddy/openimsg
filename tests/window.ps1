@@ -65,6 +65,7 @@ function Test-Frame {
     $field = [OpenImsgWindow]::Focus($window)
     Press 8
     Wait-Until { [OpenImsgWindow]::IsIconic($window) } 'minimize'
+    Start-Sleep -Milliseconds 500 # A tiling window manager is still moving the focus to another window.
     $null = [OpenImsgWindow]::SendMessage($window, 0x112, 0xf120, 0)
     Wait-Until { ![OpenImsgWindow]::IsIconic($window) -and [OpenImsgWindow]::Focus($window) -eq $field } 'restore with the same field focused'
 }
