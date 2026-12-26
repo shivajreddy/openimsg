@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .tools
+            ~/.cargo/registry
+            ~/.cargo/git
+            direct/target
+          key: windows-${{ hashFiles('build.ps1', 'direct/Cargo.lock') }}
+      - name: Install Blood and protoc
+        run: .\build.ps1 setup
+      - name: Check the client
+        run: |
+          .\build.ps1 check
+          .\build.ps1 lint
+          .\build.ps1 test
+      - name: Build the client
+        run: .\build.ps1 build
+      - name: Test and build Direct
+        run: .\build.ps1 direct
+      - name: Package
+        run: .\build.ps1 package
+      - name: Test the finished app
+        run: |
+          .\tests\direct.ps1
+          .\tests\window.ps1
+          .\tests\window.ps1 -Width 420
+          .\tests\window.ps1 -Direct
+      - name: Test the app against relay and BlueBubbles servers
+        working-directory: relay
+        env:
+          OPENIMSG_SMOKE: 1
+        run: go test -count=1 -v ./...
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/openimsg-windows-x64.zip
+          if-no-files-found: error
+
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Test the relay
+        working-directory: relay
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Package
+        run: relay/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay
+          path: dist/openimsg-relay-macos-*.tar.gz
+          if-no-files-found: error
+
+  mac:
+    needs: relay
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-26-intel
+            arch: intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: relay
+          path: dist
+      - name: Run the packaged relay with imsg
+        run: tests/relay.sh ${{ matrix.arch }}
