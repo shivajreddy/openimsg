@@ -1,0 +1,45 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out real messages, phone numbers, passwords and tokens, in screenshots too.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead, and any message openimsg showed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      placeholder: |
+        1. Open openimsg and connect
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Connection
+      options: [BlueBubbles, openimsg relay, Direct, Offline demo, Not connected]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: openimsg version
+      description: Right-click openimsg.exe, then Properties → Details.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version, and macOS and server version if you use a Mac
+      placeholder: Windows 11 25H2, macOS 26, BlueBubbles server 1.9.12
+    validations:
+      required: true
