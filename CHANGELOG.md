@@ -14,7 +14,7 @@ The first release of openimsg, a small, native iMessage client for Windows.
 
 | File | For |
 | --- | --- |
-| `openimsg-windows-x64.zip` | Windows 10 (version 1809) or later, 64-bit. Extract it all and open `openimsg.exe`. |
+| `openimsg-windows-x64.zip` | 64-bit Windows 10 (version 1809) or later, and Arm PCs with Windows 11. Extract it all and open `openimsg.exe`. |
 | `openimsg-relay-macos-arm64.tar.gz` | The optional relay, for Apple Silicon Macs. |
 | `openimsg-relay-macos-intel.tar.gz` | The optional relay, for Intel Macs. |
 

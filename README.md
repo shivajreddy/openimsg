@@ -21,7 +21,7 @@ Read and answer your iMessages from your PC, in a 1 MB app that uses about 20 MB
 1. Download **[openimsg-windows-x64.zip](https://github.com/shivajreddy/openimsg/releases/latest/download/openimsg-windows-x64.zip)** and extract all of it.
 2. Open `openimsg.exe` and click **Try offline demo** to look around without connecting to anything.
 
-It needs 64-bit Windows 10 (version 1809) or later, and nothing else to install. The app isn't code-signed, so Windows may ask you to confirm the first time: choose **More info → Run anyway**. You can [verify the download](docs/building.md#verify-a-download) first.
+It runs on 64-bit Windows 10 (version 1809) or later, and on Arm PCs with Windows 11. There's nothing else to install. The app isn't code-signed, so Windows may ask you to confirm the first time: choose **More info → Run anyway**. You can [verify the download](docs/building.md#verify-a-download) first.
 
 ## Connect
 
