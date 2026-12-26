@@ -3,6 +3,3 @@ contact_links:
   - name: Question or idea
     url: https://github.com/shivajreddy/openimsg/discussions
     about: Ask for help, share your setup or talk through an idea.
-  - name: Security problem
-    url: https://github.com/shivajreddy/openimsg/security/advisories/new
-    about: Report it privately.
