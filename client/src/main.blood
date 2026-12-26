@@ -42,16 +42,29 @@ priv fn load_history(mut a: App, jobs: std.sync.Channel<Request>) {
     queue(mut a, jobs, Request { action: .History, guid: id })
 }
 
+// Sample chats, newest message first. A leading ">" marks your own.
+priv fn samples() -> Vec<(str, Vec<str>)> {
+    [
+        ("Mira Chen", [">See you at the trailhead!", "Perfect. I'll bring coffee ☕", ">Let's do 8:30. The light should be good then.", "What time are we hiking tomorrow?"]),
+        ("Dinner club", ["The table is booked for six.", ">Count me in!", "Italian on Friday?"]),
+        ("Sam Rivera", ["Finished the book in two days. Got another?", ">Take your time with it!"]),
+        ("Priya Nair", [">Congratulations! You earned it.", "The launch went really well"]),
+        ("Mom", ["Call me when you land"]),
+        ("Sunday football", ["Pitch 3 at ten. Bring water.", ">I'm in", "Who's playing this week?"]),
+    ]
+}
+
 priv fn demo_history(id: str) -> Vec<Message> {
-    if id == "trail" {
-        return [
-            Message { guid: "4", text: .Some("See you at the trailhead!"), is_from_me: true },
-            Message { guid: "3", text: .Some("Perfect. I'll bring coffee ☕") },
-            Message { guid: "2", text: .Some("Let's do 8:30. The light should be good then."), is_from_me: true },
-            Message { guid: "1", text: .Some("What time are we hiking tomorrow?") },
-        ]
+    let messages: Vec<Message> = []
+    for chat in samples() {
+        if chat.0 != id { continue }
+        for line in chat.1 {
+            let mine = line.starts_with(">")
+            let text = if mine { line[1..line.len()].clone() } else { line.clone() }
+            messages.push(Message { guid: "$id ${messages.len()}", text: .Some(text), is_from_me: mine })
+        }
     }
-    [Message { guid: "5", text: .Some("The table is booked for six.") }]
+    messages
 }
 
 // Allocate a selectable native transcript only while the reader is open.
@@ -110,10 +123,10 @@ priv fn inbox(mut a: App, jobs: std.sync.Channel<Request>) needs { Win } {
 
 priv fn demo(mut a: App, jobs: std.sync.Channel<Request>) needs { Win } {
     a.demo = true
-    a.chats = [
-        Chat { guid: "trail", chat_identifier: "Mira Chen", last_message: .Some(demo_history("trail")[0].clone()) },
-        Chat { guid: "dinner", chat_identifier: "Dinner club", last_message: .Some(demo_history("dinner")[0].clone()) },
-    ]
+    a.chats = [Chat {
+        guid: chat.0.clone(), chat_identifier: chat.0.clone(), last_message: .Some(demo_history(chat.0)[0].clone()),
+        unread_count: if chat.0 == "Dinner club" { 1 } else { 0 }
+    } for chat in samples()]
     inbox(mut a, jobs)
 }
 

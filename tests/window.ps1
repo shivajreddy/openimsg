@@ -104,7 +104,7 @@ try {
         Click 5
     }
     if (!$Setup) {
-        $expected = if ($MockUrl) { 80 } else { 2 }
+        $expected = if ($MockUrl) { 80 } elseif ($Direct) { 2 } else { 6 }
         Wait-Until { [OpenImsgWindow]::IsWindowVisible((Control 9)) -and [OpenImsgWindow]::SendMessage((Control 8), 0x18b, 0, 0).ToInt32() -eq $expected } 'inbox'
     }
     if ($Screenshot) {

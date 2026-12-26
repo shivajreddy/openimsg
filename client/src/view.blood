@@ -235,11 +235,12 @@ priv fn draw_item(a: App, item: Item) needs { Win } {
     } else {
         let active = item.hwnd == ui.connect || item.hwnd == ui.send
         let chosen = item.hwnd == (match a.mode { .Blue => ui.blue, .Relay => ui.relay, .Direct => ui.direct })
-        let color = if (item.state & 4) != 0 { 0xa6b2c6 } else if pressed { 0x134fb0 } else if active { BLUE } else if chosen { TINT } else { 0xf3f5f9 }
+        let disabled = (item.state & 4) != 0
+        let color = if disabled && active { 0xa6b2c6 } else if pressed { 0x134fb0 } else if active { BLUE } else if chosen { TINT } else { 0xf3f5f9 }
         if focused { box(dc, 0, 0, w, h, 11, INK) }
         let pad: i32 = if focused { 2 } else { 0 }
         box(dc, pad, pad, w - pad * 2, h - pad * 2, 10, color)
-        label(dc, ui.bold, text_of(item.hwnd), item.rect, if active || pressed { WHITE } else if chosen { BLUE } else { INK }, 1)
+        label(dc, ui.bold, text_of(item.hwnd), item.rect, if active || pressed { WHITE } else if disabled { 0xa6b2c6 } else if chosen { BLUE } else { INK }, 1)
     }
 }
 

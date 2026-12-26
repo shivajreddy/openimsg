@@ -78,6 +78,7 @@ priv fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 {
     provide { Win } {
         if msg == 2 { Win.quit(0); return 0 }
         if msg == 20 { return 1 }
+        if msg == 0x138 { return Win.stock(0) } // White behind disabled and read-only fields too.
         if msg == 273 {
             let _ = Win.post(hwnd, COMMAND, wp, lp)
             return 0
