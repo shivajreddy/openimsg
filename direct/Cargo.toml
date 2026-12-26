@@ -1,0 +1,19 @@
+[package]
+name = "openimsg-direct"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Windows helper for openimsg's Direct mode, built on ehmo/imsg"
+repository = "https://github.com/shivajreddy/openimsg"
+license-file = "LICENSE"
+publish = false
+
+[dependencies]
+imsg = { git = "https://github.com/ehmo/imsg", rev = "0237ff11eda6a3beee769108c93f91bb7b6a79e1" } # v0.1.1
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

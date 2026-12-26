@@ -1,0 +1,3 @@
+# Link the Visual C++ runtime in, so the helper starts on a clean Windows install.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

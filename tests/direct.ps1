@@ -6,7 +6,7 @@ $dir = Join-Path ([IO.Path]::GetTempPath()) "opencode\openimsg café $([guid]::N
 $null = New-Item -ItemType Directory $dir
 try {
     $store = "$dir\store.json"
-    $data = Get-Content "$PSScriptRoot\..\direct\sample.json" -Raw | ConvertFrom-Json -AsHashtable
+    $data = Get-Content "$PSScriptRoot\..\direct\sample\store.json" -Raw | ConvertFrom-Json -AsHashtable
     $data.messages.B.unsent = $true
     $data.sync_tokens_b64.zone = 'fixture-private-marker'
     $data | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM $store
