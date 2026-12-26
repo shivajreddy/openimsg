@@ -1,0 +1,150 @@
+namespace openimsg
+
+priv const TITLE_HEIGHT: i32 = 40
+priv const TITLE_BG: u32 = 0xf7f9fc
+priv const BUTTON_WIDTH: i32 = 46
+priv const TOP_EDGE: i32 = 6
+
+priv const HIT_CAPTION: u64 = 2
+priv const HIT_MINIMIZE: u64 = 8
+priv const HIT_TOP: u64 = 12
+priv const HIT_CLOSE: u64 = 20
+
+priv const HIT_TEST: u32 = 0x84
+priv const FRAME_MOVE: u32 = 0xa0
+priv const FRAME_UP: u32 = 0xa2
+priv const FRAME_DOUBLE: u32 = 0xa3
+priv const FRAME_LEAVE: u32 = 0x2a2
+
+// Screen positions are signed 16-bit words: monitors left of or above the primary are negative.
+priv fn screen_coord(word: u64) -> i32 {
+    ((word & 0xffff) ^ 0x8000).to_i32() - 0x8000
+}
+
+// Windows runs dragging, resizing and the system menu once it knows what is under the pointer.
+priv fn hit_test(hwnd: u64, lp: u64) -> u64 needs { Win } {
+    let pt = Point { x: screen_coord(lp), y: screen_coord(lp >> 16) }
+    let r = Rect {}
+    let _ = Win.client_point(hwnd, mut pt)
+    let _ = Win.bounds(hwnd, mut r)
+    if pt.x < 0 || pt.x >= r.right || pt.y < 0 || pt.y >= TITLE_HEIGHT { return Win.default_proc(hwnd, HIT_TEST, 0, lp) }
+    if pt.x >= r.right - BUTTON_WIDTH { return HIT_CLOSE }
+    if pt.x >= r.right - 2 * BUTTON_WIDTH { return HIT_MINIMIZE }
+    if pt.y < TOP_EDGE { HIT_TOP } else { HIT_CAPTION }
+}
+
+// Returns false outside the two buttons, where Windows runs its own move and size loops.
+priv fn caption_mouse(mut a: App, msg: u32, hit: u64) -> bool needs { Win } {
+    let button: u64 = if msg != FRAME_LEAVE && (hit == HIT_MINIMIZE || hit == HIT_CLOSE) { hit } else { 0 }
+    if msg == FRAME_MOVE || msg == FRAME_LEAVE {
+        if a.hover != button {
+            a.hover = button
+            a.pressed = 0
+            if button != 0 { let _ = Win.track(MouseTrack { hwnd: a.ui.hwnd }) }
+            let _ = Win.invalidate(a.ui.hwnd, 0, 0)
+        }
+        return button != 0
+    }
+    if button == 0 { return false }
+    if msg == FRAME_UP && a.pressed == button {
+        let _ = Win.post(a.ui.hwnd, 0x112, if button == HIT_CLOSE { 0xf060 } else { 0xf020 }, 0)
+    }
+    a.pressed = if msg == FRAME_UP { 0 } else { button }
+    let _ = Win.invalidate(a.ui.hwnd, 0, 0)
+    true
+}
+
+priv fn title_bar(a: App, dc: u64, w: i32) needs { Win } {
+    let ui = a.ui.clone()
+    box(dc, 0, 0, w, TITLE_HEIGHT, 0, TITLE_BG)
+    box(dc, 0, TITLE_HEIGHT - 1, w, 1, 0, LINE)
+    let _ = Win.icon(dc, 14, 10, ui.icon, 20, 20, 0, 0, 3)
+    label(dc, ui.bold, "openimsg", rect(42, 0, w - 2 * BUTTON_WIDTH - 50, TITLE_HEIGHT - 1), INK)
+    for button in [HIT_MINIMIZE, HIT_CLOSE] {
+        let close = button == HIT_CLOSE
+        let hot = a.hover == button
+        let r = rect(w - BUTTON_WIDTH * (if close { 1 } else { 2 }), 0, BUTTON_WIDTH, TITLE_HEIGHT - 1)
+        if hot {
+            let down = a.pressed == button
+            let color: u32 = if close { if down { 0xb82632 } else { 0xd32e3e } } else if down { 0xd9e1ee } else { 0xe8edf5 }
+            box(dc, r.left, 0, BUTTON_WIDTH, TITLE_HEIGHT - 1, 0, color)
+        }
+        label(dc, ui.symbols, if close { "\u{e8bb}" } else { "\u{e921}" }, r, if close && hot { WHITE } else { INK }, 1)
+    }
+}
+
+@c_fn("openimsg_proc")
+priv fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 {
+    provide { Win } {
+        if msg == 2 { Win.quit(0); return 0 }
+        if msg == 20 { return 1 }
+        if msg == 273 {
+            let _ = Win.post(hwnd, COMMAND, wp, lp)
+            return 0
+        }
+        if msg == 36 && lp != 0 {
+            let _ = Win.default_proc(hwnd, msg, wp, lp)
+            provide { std.Unsafe } {
+                let ptr = std.ffi.MutPtr.from_raw<Limits>(lp)
+                let limits = ptr.read()
+                limits.min_w = 360
+                limits.min_h = 555
+                ptr.write(limits)
+            }
+            return 0
+        }
+        if msg == 0x83 && lp != 0 {
+            // Keep the system frame and shadow, but draw the title bar ourselves.
+            provide { std.Unsafe } {
+                let ptr = std.ffi.MutPtr.from_raw<Rect>(lp)
+                let outer = ptr.read()
+                let _ = Win.default_proc(hwnd, msg, wp, lp)
+                let inner = ptr.read()
+                // A maximized window extends past the screen by its frame width.
+                inner.top = outer.top + (if Win.zoomed(hwnd) != 0 { inner.left - outer.left } else { 0 })
+                ptr.write(inner)
+            }
+            return 0
+        }
+        if msg == HIT_TEST { return hit_test(hwnd, lp) }
+        if msg == 7 || (msg == 6 && (wp & 0xffff) != 0) {
+            // Typing continues in the same field after minimizing or switching windows, unless it is hidden now.
+            let field = Win.data(hwnd, 0)
+            let shown = (Win.data(field, -16) & 0x10000000) != 0
+            let _ = Win.focus(if shown { field } else { hwnd })
+            return 0
+        }
+        let mouse = (msg >= FRAME_MOVE && msg <= FRAME_DOUBLE) || msg == FRAME_LEAVE
+        if mouse || msg == SIZE || msg == PAINT || msg == DRAW_ITEM {
+            let state = Win.data(hwnd, USER_DATA)
+            if state != 0 && std.hot.try_box_take<App>(state) is .Some(a) {
+                defer std.hot.box_put(state, move a)
+                if mouse && caption_mouse(mut a, msg, wp) { return 0 }
+                if msg == SIZE && wp != 1 { layout(mut a); redraw(a.ui) }
+                if msg == PAINT { paint(mut a); return 0 }
+                if msg == DRAW_ITEM && lp != 0 {
+                    let item = provide { std.Unsafe } { std.ffi.Ptr.from_raw<Item>(lp).read() }
+                    draw_item(a, item)
+                    return 1
+                }
+            }
+        }
+        Win.default_proc(hwnd, msg, wp, lp)
+    }
+}
+
+priv fn create_window() -> u64 needs { Win } {
+    let instance = Win.module(0)
+    let name = Win.alloc_string(wide("openimsg"))
+    if name == 0 { return 0 }
+    defer Win.free_string(name)
+    let cls = WindowClass { callback: Win.proc().raw(), window_extra: 8, instance, cursor: Win.cursor(0, 32512), name }
+    if Win.register(cls) == 0 { return 0 }
+    // An overlapped window without WS_MAXIMIZEBOX.
+    Win.create(0, wide("openimsg"), wide("openimsg"), 0x02ce0000, std.i32.MIN, 0, 1024, 714, 0, 0, instance, 0)
+}
+
+test "pointer positions keep their sign on every monitor" {
+    assert screen_coord(0x00050003) == 3 && screen_coord(0x00050003 >> 16) == 5
+    assert screen_coord(0xffff) == -1 && screen_coord(0x8000) == -32768
+}

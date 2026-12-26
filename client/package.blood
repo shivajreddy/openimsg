@@ -5,7 +5,9 @@ Package {
     toolchain: "0.0.23"
     ffi: Ffi {
         symbols: [
-            "WinHttp*", "CoCreateGuid", "openimsg_proc", "SetWindowSubclass", "DefSubclassProc",
+            "WinHttp*", "CoCreateGuid", "openimsg_proc", "RegisterClassW", "DefWindowProcW",
+            "GetWindowLongPtrW", "SetWindowLongPtrW", "LoadCursorW", "SysAllocString", "SysFreeString",
+            "ScreenToClient", "SetViewportOrgEx", "TrackMouseEvent", "IsZoomed",
             "GetModuleHandleW", "LoadImageW", "DrawIconEx",
             "CreateWindowExW", "ShowWindow", "MoveWindow", "EnableWindow", "DestroyWindow",
             "SetWindowTextW", "GetWindowText*", "GetClientRect", "SetThreadDpiAwarenessContext", "IntersectClipRect",
@@ -17,7 +19,7 @@ Package {
             "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTime", "GetLocalTime", "MessageBoxW"
         ]
         windows: Link {
-            libs: ["winhttp", "ole32", "user32", "gdi32", "comctl32"]
+            libs: ["winhttp", "ole32", "oleaut32", "user32", "gdi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

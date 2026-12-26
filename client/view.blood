@@ -16,7 +16,7 @@ priv enum Mode { Blue, Relay, Direct }
 priv struct Controls {
     hwnd: u64, url: u64, key: u64, blue: u64, relay: u64, direct: u64, connect: u64, demo: u64,
     search: u64, list: u64, draft: u64, send: u64, refresh: u64, back: u64, plain: u64,
-    normal: u64, bold: u64, small: u64, heading: u64, icon: u64
+    normal: u64, bold: u64, small: u64, heading: u64, symbols: u64, icon: u64
 }
 
 priv struct App {
@@ -45,10 +45,12 @@ priv struct App {
     drafts: Map<str, str> = Map.new()
     scroll: i32 = 0
     max_scroll: i32 = 0
+    hover: u64 = 0
+    pressed: u64 = 0
 }
 
-priv fn font(size: i32, weight: i32) -> u64 needs { Win } {
-    Win.font(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+priv fn font(size: i32, weight: i32, name: str = "Segoe UI") -> u64 needs { Win } {
+    Win.font(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(name))
 }
 
 priv fn child(hwnd: u64, class_name: str, id: u64, label: str, style: u32, face: u64) -> u64 needs { Win } {
@@ -70,7 +72,7 @@ priv fn controls(hwnd: u64) -> Controls needs { Win } {
     let _ = Win.send(hwnd, 0x80, 1, icon)
     let _ = Win.send(hwnd, 0x80, 0, Win.image(module, 1, 1, 16, 16, 0x8000))
     let ui = Controls {
-        hwnd, normal, bold, icon, small: font(13, 400), heading: font(25, 650),
+        hwnd, normal, bold, icon, small: font(13, 400), heading: font(25, 650), symbols: font(10, 400, "Segoe MDL2 Assets"),
         blue: child(hwnd, "BUTTON", 1, "BlueBubbles", 11, bold),
         relay: child(hwnd, "BUTTON", 2, "openimsg relay", 11, bold),
         direct: child(hwnd, "BUTTON", 14, "Direct", 11, bold),
@@ -91,7 +93,7 @@ priv fn controls(hwnd: u64) -> Controls needs { Win } {
 }
 
 priv fn place(h: u64, x: i32, y: i32, w: i32, height: i32) needs { Win } {
-    let _ = Win.position(h, x, y, std.num.max(w, 1), height, 1)
+    let _ = Win.position(h, x, y + TITLE_HEIGHT, std.num.max(w, 1), height, 1)
 }
 
 priv fn layout(mut a: App) needs { Win } {
@@ -99,8 +101,8 @@ priv fn layout(mut a: App) needs { Win } {
     let r = Rect {}
     let _ = Win.bounds(ui.hwnd, mut r)
     let w = r.right
-    let h = r.bottom
-    if w == 0 || h == 0 { return }
+    let h = r.bottom - TITLE_HEIGHT
+    if w <= 0 || h <= 0 { return }
     let width = std.num.min(400, w - 40)
     let left = (w - width) / 2
     let top = (h - 420) / 2
@@ -182,7 +184,7 @@ priv fn welcome(a: App, dc: u64, w: i32, h: i32) needs { Win } {
     let _ = Win.icon(dc, w / 2 - 86, y - 4, ui.icon, 48, 48, 0, 0, 3)
     label(dc, ui.heading, "openimsg", rect(w / 2 - 29, y - 2, 136, 40), INK)
     let direct = a.mode == .Direct
-    label(dc, ui.normal, if direct { "ehmo/imsg on this PC · Experimental" } else { "Connect to Messages on your Mac" }, rect(x, y + 48, width, 28), MUTED, 1)
+    label(dc, ui.normal, if direct { "Connect directly from this PC" } else { "Connect to Messages on your Mac" }, rect(x, y + 48, width, 28), MUTED, 1)
     label(dc, ui.bold, if direct { "Local imsg profile folder" } else { "Server URL" }, rect(x, y + 145, width, 24), INK)
     field(dc, x, y + 170, width, Win.current() == ui.url)
     if direct {
@@ -289,18 +291,21 @@ priv fn paint(mut a: App) needs { Win } {
     let r = Rect {}
     let _ = Win.bounds(ui.hwnd, mut r)
     let w = r.right
-    let h = r.bottom
+    let h = r.bottom - TITLE_HEIGHT
     if w <= 0 || h <= 0 { return }
     let dc = Win.memory(target)
-    let bitmap = Win.bitmap(target, w, h)
+    let bitmap = Win.bitmap(target, w, r.bottom)
     let old = Win.select(dc, bitmap)
     defer {
-        let _ = Win.blit(target, 0, 0, w, h, dc, 0, 0, 0xcc0020)
+        let _ = Win.viewport(dc, 0, 0, 0)
+        let _ = Win.blit(target, 0, 0, w, r.bottom, dc, 0, 0, 0xcc0020)
         let _ = Win.select(dc, old)
         let _ = Win.free(bitmap)
         let _ = Win.free_dc(dc)
     }
     let _ = Win.mode(dc, 1)
+    title_bar(a, dc, w)
+    let _ = Win.viewport(dc, 0, TITLE_HEIGHT, 0)
     box(dc, 0, 0, w, h, 0, WHITE)
     if !a.connected { welcome(a, dc, w, h); return }
     if !a.compact || a.picker || a.guid.is_empty() {

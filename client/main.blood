@@ -1,40 +1,5 @@
 namespace openimsg
 
-@c_fn("openimsg_proc")
-priv fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64, _id: u64, state: u64) -> u64 {
-    provide { Win } {
-        if msg == 2 { Win.quit(0); return 0 }
-        if msg == 20 { return 1 }
-        if msg == 5 || msg == 0x232 || msg == 273 {
-            let _ = Win.post(hwnd, if msg == 273 { COMMAND } else { RESIZE }, wp, lp)
-            return 0
-        }
-        if msg == 36 && lp != 0 {
-            let _ = Win.default_proc(hwnd, msg, wp, lp)
-            provide { std.Unsafe } {
-                let ptr = std.ffi.MutPtr.from_raw<Limits>(lp)
-                let limits = ptr.read()
-                limits.min_w = 360
-                limits.min_h = 555
-                ptr.write(limits)
-            }
-            return 0
-        }
-        if msg == PAINT || msg == DRAW_ITEM {
-            if std.hot.try_box_take<App>(state) is .Some(a) {
-                defer std.hot.box_put(state, move a)
-                if msg == PAINT { paint(mut a); return 0 }
-                if lp != 0 {
-                    let item = provide { std.Unsafe } { std.ffi.Ptr.from_raw<Item>(lp).read() }
-                    draw_item(a, item)
-                    return 1
-                }
-            }
-        }
-        Win.default_proc(hwnd, msg, wp, lp)
-    }
-}
-
 priv fn redraw(ui: Controls) needs { Win } {
     for control in [ui.hwnd, ui.list, ui.blue, ui.relay, ui.direct, ui.send, ui.connect, ui.back, ui.refresh, ui.demo] {
         let _ = Win.invalidate(control, 0, 0)
@@ -339,8 +304,6 @@ priv fn handle(mut a: App, jobs: std.sync.Channel<Request>, replies: std.sync.Ch
             return true
         }
         received(mut a, jobs, move reply)
-    } else if e.msg == RESIZE {
-        layout(mut a)
     } else if e.msg == COMMAND {
         let code = (e.wp >> 16) & 65535
         if code != 0 && code != 1 && code != 0x300 && code != 0x100 && code != 0x200 { return true }
@@ -393,7 +356,9 @@ priv fn run(hwnd: u64, offline: bool) needs { Win, Http, std.tasks.Tasks, std.sy
     if offline { demo(mut app, jobs) } else { layout(mut app) }
     let state = std.hot.box_new(move app)
     defer std.hot.box_drop<App>(state)
-    let _ = Win.subclass(hwnd, Win.proc().raw(), 1, state)
+    let _ = Win.set_data(hwnd, USER_DATA, state)
+    // Dragging runs a system message loop that drops READY. The timer collects those replies.
+    let _ = Win.timer(hwnd, 1, 1000, 0)
     let _ = Win.show(hwnd, 5)
     let _ = Win.focus(if offline { ui.draft } else { ui.url })
     scope {
@@ -407,21 +372,24 @@ priv fn run(hwnd: u64, offline: bool) needs { Win, Http, std.tasks.Tasks, std.sy
                 let _ = Win.translate(e)
                 let _ = Win.dispatch(e)
             }
+            // Minimizing clears the focus before the window is told, so remember it here.
+            let field = Win.current()
+            if field != 0 && field != hwnd { let _ = Win.set_data(hwnd, 0, field) }
         }
         std.sync.Channel.close(jobs)
         std.tasks.Task.join_ok(move task)
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move replies)
-    for face in [ui.normal, ui.bold, ui.small, ui.heading] { let _ = Win.free(face) }
+    for face in [ui.normal, ui.bold, ui.small, ui.heading, ui.symbols] { let _ = Win.free(face) }
 }
 
 pub fn main() -> u8 {
     // Retain the callback referenced by @c_symbol when the linker removes unused code.
-    if false { let _ = window_proc(0, 0, 0, 0, 0, 0) }
+    if false { let _ = window_proc(0, 0, 0, 0) }
     provide { Win, Http, std.tasks.PoolTasks, std.sys.Host } {
         let _ = Win.scaling(-5)
-        let hwnd = Win.create(0, wide("STATIC"), wide("openimsg"), 0x02cf0000, std.i32.MIN, 0, 1024, 714, 0, 0, 0, 0)
+        let hwnd = create_window()
         if hwnd == 0 { return 1 }
         run(hwnd, std.os.args().contains("--demo"))
         0
